@@ -1,0 +1,722 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#ifndef NTDDI_VERSION
+#define NTDDI_VERSION 0x0A000000
+#endif
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+#include <windows.h>
+#include <windowsx.h>
+#include <commdlg.h>
+#include <dwmapi.h>
+#include <knownfolders.h>
+#include <objbase.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+
+#include <atomic>
+#include <filesystem>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "process_runner.hpp"
+#include "third_party/json.hpp"
+#include "tool_manager.hpp"
+#include "utf8_win.hpp"
+#include "webview_host.hpp"
+
+namespace {
+
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+
+constexpr UINT WM_APP_POST_WEB = WM_APP + 101;
+constexpr int IDI_ROYAL_ICON = 101;
+constexpr int kResizeBorder = 5;
+
+struct AppState {
+    HWND hwnd = nullptr;
+    rdlp::WebViewHost webview;
+    rdlp::ProcessRunner runner;
+
+    std::mutex mu;
+    rdlp::AppConfig config;
+    rdlp::ToolStatus tools;
+    rdlp::CookieStatus cookies;
+    std::string lastRawUrl;
+    std::atomic<bool> shuttingDown{false};
+};
+
+AppState* g_app = nullptr;
+
+void PostToWebUi(const json& payload) {
+    if (!g_app || !g_app->hwnd || g_app->shuttingDown.load()) return;
+    try {
+        std::string* msg = new std::string(payload.dump());
+        if (!PostMessageW(g_app->hwnd, WM_APP_POST_WEB, 0, reinterpret_cast<LPARAM>(msg))) {
+            delete msg;
+        }
+    } catch (...) {}
+}
+
+std::string ClassifyConsoleLine(const std::string& line) {
+    if (line.rfind("ERROR:", 0) == 0 || line.find("ERROR:") != std::string::npos) return "error";
+    if (line.rfind("WARNING:", 0) == 0) return "warn";
+    if (line.find("[ffmpeg]") != std::string::npos || line.find("[ExtractAudio]") != std::string::npos ||
+        line.find("[Merger]") != std::string::npos || line.find("[EmbedThumbnail]") != std::string::npos ||
+        line.find("[Metadata]") != std::string::npos) {
+        return "ffmpeg";
+    }
+    if (line.find("[download]") != std::string::npos) return "download";
+    if (line.find("[royal]") != std::string::npos) return "royal";
+    return "info";
+}
+
+std::vector<std::string> ParseUrls(const std::string& raw) {
+    std::vector<std::string> urls;
+    std::istringstream iss(raw);
+    std::string line;
+    while (std::getline(iss, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+        size_t s = 0;
+        while (s < line.size() && (line[s] == ' ' || line[s] == '\t')) ++s;
+        if (s < line.size()) urls.push_back(line.substr(s));
+    }
+    return urls;
+}
+
+std::string ReadClipboardUtf8(HWND hwnd) {
+    if (!OpenClipboard(hwnd)) return "";
+    std::string result;
+    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+    if (hData) {
+        const wchar_t* wstr = static_cast<const wchar_t*>(GlobalLock(hData));
+        if (wstr) {
+            result = rdlp::WideToUtf8(wstr);
+            GlobalUnlock(hData);
+        }
+    }
+    CloseClipboard();
+    return result;
+}
+
+bool WriteClipboardUtf8(HWND hwnd, const std::string& text) {
+    std::wstring w = rdlp::Utf8ToWide(text);
+    if (!OpenClipboard(hwnd)) return false;
+    EmptyClipboard();
+    size_t bytes = (w.size() + 1) * sizeof(wchar_t);
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!hMem) {
+        CloseClipboard();
+        return false;
+    }
+    void* dst = GlobalLock(hMem);
+    if (dst) {
+        memcpy(dst, w.c_str(), bytes);
+        GlobalUnlock(hMem);
+    }
+    SetClipboardData(CF_UNICODETEXT, hMem);
+    CloseClipboard();
+    return true;
+}
+
+std::string PickFolderDialog(HWND owner, const std::string& initialUtf8) {
+    std::string chosen;
+    IFileOpenDialog* pfd = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pfd))) && pfd) {
+        DWORD opts = 0;
+        pfd->GetOptions(&opts);
+        pfd->SetOptions(opts | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
+        pfd->SetTitle(L"Select Download Destination Folder");
+
+        std::wstring initW = rdlp::Utf8ToWide(initialUtf8);
+        if (!initW.empty() && rdlp::DirExistsW(initW)) {
+            IShellItem* psi = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(initW.c_str(), nullptr, IID_PPV_ARGS(&psi))) && psi) {
+                pfd->SetFolder(psi);
+                psi->Release();
+            }
+        }
+
+        if (SUCCEEDED(pfd->Show(owner))) {
+            IShellItem* psiRes = nullptr;
+            if (SUCCEEDED(pfd->GetResult(&psiRes)) && psiRes) {
+                PWSTR pathW = nullptr;
+                if (SUCCEEDED(psiRes->GetDisplayName(SIGDN_FILESYSPATH, &pathW)) && pathW) {
+                    chosen = rdlp::WideToUtf8(pathW);
+                    CoTaskMemFree(pathW);
+                }
+                psiRes->Release();
+            }
+        }
+        pfd->Release();
+    }
+    return chosen;
+}
+
+std::string PickFileDialog(HWND owner, const wchar_t* title, const wchar_t* filter, const std::string& initialUtf8) {
+    wchar_t fileBuf[MAX_PATH * 2]{};
+    std::wstring initW = rdlp::Utf8ToWide(initialUtf8);
+    if (!initW.empty()) {
+        wcsncpy(fileBuf, initW.c_str(), _countof(fileBuf) - 1);
+    }
+
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = _countof(fileBuf);
+    ofn.lpstrTitle = title;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    if (GetOpenFileNameW(&ofn)) {
+        return rdlp::WideToUtf8(fileBuf);
+    }
+    return "";
+}
+
+json ToolsToJson(const rdlp::ToolStatus& t) {
+    return json{
+        {"ytdlpFound", t.ytdlpFound},
+        {"ytdlpPath", t.ytdlpPath},
+        {"ytdlpVersion", t.ytdlpVersion},
+        {"ffmpegFound", t.ffmpegFound},
+        {"ffmpegPath", t.ffmpegPath},
+        {"ffmpegVersion", t.ffmpegVersion}
+    };
+}
+
+json CookiesToJson(const rdlp::CookieStatus& c) {
+    return json{
+        {"exists", c.exists},
+        {"valid", c.valid},
+        {"path", c.path},
+        {"sizeBytes", c.sizeBytes},
+        {"cookieCount", c.cookieCount},
+        {"domainCount", c.domainCount}
+    };
+}
+
+void ProbeToolsAsync() {
+    std::thread([]() {
+        rdlp::AppConfig cfgCopy;
+        std::string urlCopy;
+        {
+            if (!g_app) return;
+            std::lock_guard<std::mutex> lk(g_app->mu);
+            cfgCopy = g_app->config;
+            urlCopy = g_app->lastRawUrl;
+        }
+        rdlp::ToolStatus probed = rdlp::ToolManager::DetectTools(cfgCopy, true);
+        rdlp::CookieStatus cs = rdlp::ToolManager::InspectCookiesFile(cfgCopy.cookiesFile);
+        std::string preview;
+        {
+            if (!g_app || g_app->shuttingDown.load()) return;
+            std::lock_guard<std::mutex> lk(g_app->mu);
+            g_app->tools = probed;
+            g_app->cookies = cs;
+            preview = rdlp::ToolManager::BuildPreviewCommand(g_app->config, g_app->lastRawUrl, g_app->tools);
+        }
+        PostToWebUi(json{
+            {"type", "tools_status"},
+            {"tools", ToolsToJson(probed)},
+            {"cookies", CookiesToJson(cs)},
+            {"preview", preview}
+        });
+    }).detach();
+}
+
+void HandleWebMessage(const std::string& rawJson) {
+    if (!g_app) return;
+    json msg;
+    try {
+        msg = json::parse(rawJson);
+    } catch (...) {
+        return;
+    }
+    if (!msg.is_object() || !msg.contains("type") || !msg["type"].is_string()) return;
+    std::string type = msg["type"].get<std::string>();
+
+    if (type == "ui_ready") {
+        json initPayload;
+        {
+            std::lock_guard<std::mutex> lk(g_app->mu);
+            g_app->tools = rdlp::ToolManager::DetectTools(g_app->config, false);
+            g_app->cookies = rdlp::ToolManager::InspectCookiesFile(g_app->config.cookiesFile);
+            std::string preview = rdlp::ToolManager::BuildPreviewCommand(g_app->config, g_app->lastRawUrl, g_app->tools);
+            initPayload = json{
+                {"type", "init"},
+                {"config", g_app->config.ToJson()},
+                {"tools", ToolsToJson(g_app->tools)},
+                {"cookies", CookiesToJson(g_app->cookies)},
+                {"preview", preview},
+                {"maximized", IsZoomed(g_app->hwnd) != FALSE},
+                {"running", g_app->runner.IsRunning()}
+            };
+        }
+        PostToWebUi(initPayload);
+        ProbeToolsAsync();
+    } else if (type == "update_config") {
+        json reply;
+        {
+            std::lock_guard<std::mutex> lk(g_app->mu);
+            if (msg.contains("config") && msg["config"].is_object()) {
+                g_app->config = rdlp::AppConfig::FromJson(msg["config"]);
+                rdlp::ToolManager::SaveConfig(g_app->config);
+                g_app->cookies = rdlp::ToolManager::InspectCookiesFile(g_app->config.cookiesFile);
+            }
+            if (msg.contains("url") && msg["url"].is_string()) {
+                g_app->lastRawUrl = msg["url"].get<std::string>();
+            }
+            std::string preview = rdlp::ToolManager::BuildPreviewCommand(g_app->config, g_app->lastRawUrl, g_app->tools);
+            reply = json{
+                {"type", "preview"},
+                {"command", preview},
+                {"cookies", CookiesToJson(g_app->cookies)}
+            };
+        }
+        PostToWebUi(reply);
+    } else if (type == "start_download") {
+        if (g_app->runner.IsRunning()) {
+            PostToWebUi(json{{"type", "toast"}, {"level", "warn"}, {"key", "already_running"}});
+            return;
+        }
+
+        rdlp::AppConfig cfgCopy;
+        rdlp::ToolStatus toolsCopy;
+        std::string rawUrl;
+        {
+            std::lock_guard<std::mutex> lk(g_app->mu);
+            if (msg.contains("config") && msg["config"].is_object()) {
+                g_app->config = rdlp::AppConfig::FromJson(msg["config"]);
+                rdlp::ToolManager::SaveConfig(g_app->config);
+            }
+            if (msg.contains("url") && msg["url"].is_string()) {
+                rawUrl = msg["url"].get<std::string>();
+                g_app->lastRawUrl = rawUrl;
+            }
+            if (!g_app->tools.ytdlpFound) {
+                g_app->tools = rdlp::ToolManager::DetectTools(g_app->config, false);
+            }
+            cfgCopy = g_app->config;
+            toolsCopy = g_app->tools;
+        }
+
+        std::vector<std::string> urls = ParseUrls(rawUrl);
+        if (urls.empty()) {
+            PostToWebUi(json{{"type", "toast"}, {"level", "error"}, {"key", "missing_url"}});
+            return;
+        }
+        if (!toolsCopy.ytdlpFound) {
+            PostToWebUi(json{{"type", "toast"}, {"level", "error"}, {"key", "missing_ytdlp"}});
+            return;
+        }
+
+        if (!cfgCopy.outputDir.empty()) {
+            std::error_code ec;
+            fs::create_directories(fs::path(rdlp::Utf8ToWide(cfgCopy.outputDir)), ec);
+        }
+
+        auto args = rdlp::ToolManager::BuildYtDlpArgs(cfgCopy, urls, toolsCopy.ffmpegPath, true);
+        std::wstring ytdlpW = rdlp::Utf8ToWide(toolsCopy.ytdlpPath);
+        std::wstring workDirW = rdlp::Utf8ToWide(cfgCopy.outputDir);
+        std::string cmdPreview = rdlp::ToolManager::BuildPreviewCommand(cfgCopy, rawUrl, toolsCopy);
+
+        PostToWebUi(json{
+            {"type", "started"},
+            {"command", cmdPreview}
+        });
+        PostToWebUi(json{
+            {"type", "console"},
+            {"line", "[royal] Executing: " + cmdPreview},
+            {"replace", false},
+            {"level", "royal"}
+        });
+
+        rdlp::ProcessCallbacks cb;
+        cb.onOutput = [](const std::string& line, bool isProgressUpdate) {
+            PostToWebUi(json{
+                {"type", "console"},
+                {"line", line},
+                {"replace", isProgressUpdate},
+                {"level", ClassifyConsoleLine(line)}
+            });
+        };
+        cb.onProgress = [](const rdlp::DownloadProgress& p) {
+            PostToWebUi(json{
+                {"type", "progress"},
+                {"percent", p.percent},
+                {"size", p.sizeStr},
+                {"speed", p.speedStr},
+                {"eta", p.etaStr},
+                {"phase", p.phase},
+                {"destination", p.destination},
+                {"itemIndex", p.itemIndex},
+                {"itemTotal", p.itemTotal}
+            });
+        };
+        cb.onFinished = [](DWORD exitCode, bool aborted, const std::string& finalPhase) {
+            PostToWebUi(json{
+                {"type", "finished"},
+                {"exitCode", static_cast<unsigned long>(exitCode)},
+                {"aborted", aborted},
+                {"phase", finalPhase}
+            });
+        };
+
+        if (!g_app->runner.Start(ytdlpW, args, workDirW, std::move(cb))) {
+            PostToWebUi(json{
+                {"type", "finished"},
+                {"exitCode", 1},
+                {"aborted", false},
+                {"phase", "error"}
+            });
+        }
+    } else if (type == "abort_download") {
+        if (g_app->runner.IsRunning()) {
+            PostToWebUi(json{
+                {"type", "console"},
+                {"line", "[royal] Abort requested — terminating yt-dlp and child processes..."},
+                {"replace", false},
+                {"level", "warn"}
+            });
+            g_app->runner.Abort();
+        }
+    } else if (type == "paste_clipboard") {
+        std::string txt = ReadClipboardUtf8(g_app->hwnd);
+        PostToWebUi(json{{"type", "clipboard_text"}, {"text", txt}});
+    } else if (type == "copy_text") {
+        std::string txt = msg.value("text", "");
+        WriteClipboardUtf8(g_app->hwnd, txt);
+        PostToWebUi(json{{"type", "toast"}, {"level", "success"}, {"key", "copied"}});
+    } else if (type == "browse_folder") {
+        std::string init = msg.value("initial", "");
+        std::string chosen = PickFolderDialog(g_app->hwnd, init);
+        if (!chosen.empty()) {
+            std::string preview;
+            {
+                std::lock_guard<std::mutex> lk(g_app->mu);
+                g_app->config.outputDir = chosen;
+                rdlp::ToolManager::SaveConfig(g_app->config);
+                preview = rdlp::ToolManager::BuildPreviewCommand(g_app->config, g_app->lastRawUrl, g_app->tools);
+            }
+            PostToWebUi(json{
+                {"type", "picked_folder"},
+                {"path", chosen},
+                {"preview", preview}
+            });
+        }
+    } else if (type == "browse_cookies") {
+        std::string init;
+        {
+            std::lock_guard<std::mutex> lk(g_app->mu);
+            init = g_app->config.cookiesFile;
+        }
+        std::string chosen = PickFileDialog(
+            g_app->hwnd,
+            L"Select Netscape cookies.txt File",
+            L"Cookie Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0",
+            init
+        );
+        if (!chosen.empty()) {
+            rdlp::CookieStatus cs = rdlp::ToolManager::InspectCookiesFile(chosen);
+            std::string preview;
+            {
+                std::lock_guard<std::mutex> lk(g_app->mu);
+                g_app->config.cookiesFile = chosen;
+                g_app->config.cookieSource = "file";
+                g_app->cookies = cs;
+                rdlp::ToolManager::SaveConfig(g_app->config);
+                preview = rdlp::ToolManager::BuildPreviewCommand(g_app->config, g_app->lastRawUrl, g_app->tools);
+            }
+            PostToWebUi(json{
+                {"type", "picked_cookies"},
+                {"path", chosen},
+                {"cookies", CookiesToJson(cs)},
+                {"preview", preview}
+            });
+        }
+    } else if (type == "browse_tool") {
+        std::string which = msg.value("tool", "");
+        if (which == "ytdlp" || which == "ffmpeg") {
+            std::string chosen = PickFileDialog(
+                g_app->hwnd,
+                which == "ytdlp" ? L"Locate yt-dlp.exe" : L"Locate ffmpeg.exe",
+                L"Executable (*.exe)\0*.exe\0All Files (*.*)\0*.*\0",
+                ""
+            );
+            if (!chosen.empty()) {
+                {
+                    std::lock_guard<std::mutex> lk(g_app->mu);
+                    if (which == "ytdlp") g_app->config.ytdlpPath = chosen;
+                    else g_app->config.ffmpegPath = chosen;
+                    rdlp::ToolManager::SaveConfig(g_app->config);
+                }
+                ProbeToolsAsync();
+            }
+        }
+    } else if (type == "open_folder") {
+        std::string path = msg.value("path", "");
+        if (!path.empty()) {
+            std::wstring w = rdlp::Utf8ToWide(path);
+            if (rdlp::DirExistsW(w)) {
+                ShellExecuteW(g_app->hwnd, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            }
+        }
+    } else if (type == "refresh_tools") {
+        ProbeToolsAsync();
+    } else if (type == "window_action") {
+        std::string act = msg.value("action", "");
+        if (act == "minimize") {
+            ShowWindow(g_app->hwnd, SW_MINIMIZE);
+        } else if (act == "maximize") {
+            ShowWindow(g_app->hwnd, IsZoomed(g_app->hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+        } else if (act == "close") {
+            PostMessageW(g_app->hwnd, WM_CLOSE, 0, 0);
+        } else if (act == "drag") {
+            ReleaseCapture();
+            SendMessageW(g_app->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        }
+    }
+}
+
+void UpdateWebViewBounds(HWND hwnd) {
+    if (!g_app) return;
+    RECT rc{};
+    GetClientRect(hwnd, &rc);
+    if (!IsZoomed(hwnd)) {
+        rc.left += kResizeBorder;
+        rc.right -= kResizeBorder;
+        rc.top += 2;
+        rc.bottom -= kResizeBorder;
+        if (rc.right < rc.left) rc.right = rc.left;
+        if (rc.bottom < rc.top) rc.bottom = rc.top;
+    }
+    g_app->webview.Resize(rc);
+}
+
+LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+        case WM_NCCALCSIZE: {
+            if (wParam == TRUE) {
+                auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+                if (IsZoomed(hwnd)) {
+                    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    MONITORINFO mi{};
+                    mi.cbSize = sizeof(mi);
+                    if (GetMonitorInfoW(mon, &mi)) {
+                        params->rgrc[0] = mi.rcWork;
+                    }
+                }
+                return 0;
+            }
+            break;
+        }
+        case WM_NCHITTEST: {
+            if (IsZoomed(hwnd)) return HTCLIENT;
+            RECT rc{};
+            GetWindowRect(hwnd, &rc);
+            int x = GET_X_LPARAM(lParam);
+            int y = GET_Y_LPARAM(lParam);
+            const int b = kResizeBorder + 2;
+            bool left = x < rc.left + b;
+            bool right = x >= rc.right - b;
+            bool top = y < rc.top + b;
+            bool bottom = y >= rc.bottom - b;
+            if (top && left) return HTTOPLEFT;
+            if (top && right) return HTTOPRIGHT;
+            if (bottom && left) return HTBOTTOMLEFT;
+            if (bottom && right) return HTBOTTOMRIGHT;
+            if (left) return HTLEFT;
+            if (right) return HTRIGHT;
+            if (top) return HTTOP;
+            if (bottom) return HTBOTTOM;
+            return HTCLIENT;
+        }
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+            mmi->ptMinTrackSize.x = 960;
+            mmi->ptMinTrackSize.y = 660;
+            return 0;
+        }
+        case WM_SIZE: {
+            UpdateWebViewBounds(hwnd);
+            if (wParam == SIZE_MAXIMIZED || wParam == SIZE_RESTORED) {
+                PostToWebUi(json{{"type", "window_state"}, {"maximized", IsZoomed(hwnd) != FALSE}});
+            }
+            return 0;
+        }
+        case WM_ERASEBKGND: {
+            HDC hdc = reinterpret_cast<HDC>(wParam);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            HBRUSH br = CreateSolidBrush(RGB(11, 11, 12));
+            FillRect(hdc, &rc, br);
+            DeleteObject(br);
+            return 1;
+        }
+        case WM_APP_POST_WEB: {
+            auto* str = reinterpret_cast<std::string*>(lParam);
+            if (str) {
+                if (g_app && !g_app->shuttingDown.load()) {
+                    g_app->webview.PostJsonMessage(*str);
+                }
+                delete str;
+            }
+            return 0;
+        }
+        case WM_CLOSE: {
+            if (g_app) {
+                g_app->shuttingDown.store(true);
+                g_app->runner.Abort();
+                g_app->runner.Wait();
+                g_app->webview.Cleanup();
+            }
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        case WM_DESTROY: {
+            PostQuitMessage(0);
+            return 0;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+void EnablePerMonitorDpiAwareness() {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32) {
+        using SetDpiCtxFn = BOOL(WINAPI*)(HANDLE);
+        auto fn = reinterpret_cast<SetDpiCtxFn>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "SetProcessDpiAwarenessContext"))
+        );
+        if (fn) {
+            fn(reinterpret_cast<HANDLE>(-4)); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+            return;
+        }
+    }
+    SetProcessDPIAware();
+}
+
+void ApplyWindows11RoyalChrome(HWND hwnd) {
+    BOOL darkMode = TRUE;
+    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &darkMode, sizeof(darkMode));
+    DWORD cornerPref = 2 /* DWMWCP_ROUND */;
+    DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &cornerPref, sizeof(cornerPref));
+    COLORREF goldBorder = RGB(212, 175, 55);
+    DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */, &goldBorder, sizeof(goldBorder));
+    MARGINS margins{0, 0, 0, 1};
+    DwmExtendFrameIntoClientArea(hwnd, &margins);
+}
+
+} // namespace
+
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
+    EnablePerMonitorDpiAwareness();
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    AppState app;
+    g_app = &app;
+    app.config = rdlp::ToolManager::LoadConfig();
+
+    const wchar_t* kClassName = L"RoyalDlpWindowClass";
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = WindowProc;
+    wc.hInstance = hInst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(IDI_ROYAL_ICON));
+    wc.hIconSm = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_ROYAL_ICON), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR));
+    wc.hbrBackground = CreateSolidBrush(RGB(11, 11, 12));
+    wc.lpszClassName = kClassName;
+
+    if (!RegisterClassExW(&wc)) {
+        CoUninitialize();
+        return 1;
+    }
+
+    int screenW = GetSystemMetrics(SM_CXSCREEN);
+    int screenH = GetSystemMetrics(SM_CYSCREEN);
+    int winW = std::min(1280, screenW - 80);
+    int winH = std::min(820, screenH - 80);
+    int posX = (screenW - winW) / 2;
+    int posY = (screenH - winH) / 2;
+
+    HWND hwnd = CreateWindowExW(
+        WS_EX_APPWINDOW,
+        kClassName,
+        L"Royal dlp — Royal Edition",
+        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+        posX, posY, winW, winH,
+        nullptr, nullptr, hInst, nullptr
+    );
+
+    if (!hwnd) {
+        CoUninitialize();
+        return 1;
+    }
+    app.hwnd = hwnd;
+    ApplyWindows11RoyalChrome(hwnd);
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+    std::wstring exeDir = rdlp::GetExeDirW();
+    std::wstring webDir = (fs::path(exeDir) / L"web").wstring();
+    if (!rdlp::DirExistsW(webDir)) {
+        webDir = (fs::path(exeDir).parent_path() / L"web").wstring();
+    }
+
+    std::wstring userDataDir;
+    PWSTR localAppData = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &localAppData)) && localAppData) {
+        userDataDir = (fs::path(localAppData) / L"RoyalDlp" / L"WebView2").wstring();
+        CoTaskMemFree(localAppData);
+    } else {
+        userDataDir = (fs::path(exeDir) / L"webview2_data").wstring();
+    }
+
+    bool wvOk = app.webview.Initialize(
+        hwnd,
+        webDir,
+        userDataDir,
+        [](const std::string& jsonMsg) { HandleWebMessage(jsonMsg); },
+        [hwnd]() { UpdateWebViewBounds(hwnd); }
+    );
+
+    if (!wvOk) {
+        MessageBoxW(
+            hwnd,
+            L"Could not load WebView2Loader.dll or initialize Microsoft Edge WebView2.",
+            L"Royal dlp",
+            MB_ICONERROR
+        );
+        DestroyWindow(hwnd);
+        CoUninitialize();
+        return 1;
+    }
+
+    ShowWindow(hwnd, nCmdShow);
+    UpdateWindow(hwnd);
+
+    MSG m{};
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+
+    g_app = nullptr;
+    CoUninitialize();
+    return static_cast<int>(m.wParam);
+}

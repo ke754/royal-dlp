@@ -1,0 +1,30 @@
+Royal dlp 2.0 — installation notes
+
+Setup lets you choose the installation folder and includes Microsoft's signed
+WebView2 Evergreen Bootstrapper. If WebView2 Runtime is missing, Setup can
+install it for the current Windows user. Internet access is needed only when
+the Runtime must be downloaded. The Runtime is shared by other WebView2 apps.
+
+The package does not include yt-dlp.exe or ffmpeg.exe. They are needed for
+media downloads and post-processing.
+
+Required to run the interface (Setup can install it if missing):
+  Microsoft Edge WebView2 Runtime
+
+Required to download and process media:
+  yt-dlp.exe
+  ffmpeg.exe (needed for audio conversion, merging, and thumbnail embedding)
+
+You can place yt-dlp.exe and ffmpeg.exe in:
+  %LOCALAPPDATA%\Programs\RoyalDlp\bin
+
+Alternatively, start Royal dlp and click the red yt-dlp / FFmpeg status buttons
+to select the executable files. If you skip WebView2 installation while it is
+missing, the app interface will not start until the Runtime is installed.
+
+The app resumes available partial downloads when you retry the same URL using
+the same destination. Successfully completed video IDs are recorded in:
+  %LOCALAPPDATA%\RoyalDlp\download-archive.txt
+
+Thumbnails are embedded into supported media by default. An extra thumbnail
+image file is saved only when that option is enabled in the app.
