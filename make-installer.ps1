@@ -131,3 +131,5 @@ if ($Packager.ExitCode -ne 0) {
 
 Write-Host '[3/3] Setup package ready:'
 Write-Host $SetupExe
+Copy-Item -LiteralPath $SetupExe -Destination (Join-Path $InstallerDir 'RoyalDlp-Setup.exe') -Force
+Compress-Archive -LiteralPath $InstallerDir -DestinationPath (Join-Path $Root 'installer.zip') -Force

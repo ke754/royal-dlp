@@ -23,7 +23,10 @@
 #include <shobjidl.h>
 
 #include <atomic>
+#include <algorithm>
+#include <ctime>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -31,6 +34,7 @@
 #include <vector>
 
 #include "process_runner.hpp"
+#include "media_library.hpp"
 #include "third_party/json.hpp"
 #include "tool_manager.hpp"
 #include "utf8_win.hpp"
@@ -49,6 +53,7 @@ struct AppState {
     HWND hwnd = nullptr;
     rdlp::WebViewHost webview;
     rdlp::ProcessRunner runner;
+    std::unique_ptr<rdlp::MediaLibrary> library;
 
     std::mutex mu;
     rdlp::AppConfig config;
@@ -68,6 +73,23 @@ void PostToWebUi(const json& payload) {
             delete msg;
         }
     } catch (...) {}
+}
+
+void RequestLibraryScan() {
+    if (!g_app || !g_app->library || g_app->shuttingDown.load()) return;
+    std::string folder, ffmpeg;
+    {
+        std::lock_guard<std::mutex> lock(g_app->mu);
+        folder = g_app->config.outputDir;
+        ffmpeg = g_app->tools.ffmpegPath;
+    }
+    std::wstring probe;
+    if (!ffmpeg.empty()) {
+        auto sibling = fs::path(rdlp::Utf8ToWide(ffmpeg)).parent_path() / L"ffprobe.exe";
+        if (rdlp::FileExistsW(sibling.wstring())) probe = sibling.wstring();
+    }
+    if (probe.empty()) probe = rdlp::ToolManager::FindBinary("", {L"ffprobe.exe"});
+    g_app->library->Scan(folder, rdlp::WideToUtf8(probe));
 }
 
 std::string ClassifyConsoleLine(const std::string& line) {
@@ -288,6 +310,8 @@ void HandleWebMessage(const std::string& rawJson) {
             };
         }
         PostToWebUi(reply);
+    } else if (type == "scan_library") {
+        RequestLibraryScan();
     } else if (type == "start_download") {
         if (g_app->runner.IsRunning()) {
             PostToWebUi(json{{"type", "toast"}, {"level", "warn"}, {"key", "already_running"}});
@@ -315,13 +339,34 @@ void HandleWebMessage(const std::string& rawJson) {
         }
 
         std::vector<std::string> urls = ParseUrls(rawUrl);
+        const std::string queueFolder = msg.value("queueFolder", "");
+        auto queueFailure = [&] {
+            if (!queueFolder.empty()) {
+                PostToWebUi(json{{"type", "finished"}, {"exitCode", 1}, {"aborted", false}, {"phase", "error"}});
+            }
+        };
         if (urls.empty()) {
             PostToWebUi(json{{"type", "toast"}, {"level", "error"}, {"key", "missing_url"}});
+            queueFailure();
             return;
         }
         if (!toolsCopy.ytdlpFound) {
             PostToWebUi(json{{"type", "toast"}, {"level", "error"}, {"key", "missing_ytdlp"}});
+            queueFailure();
             return;
+        }
+        if (!queueFolder.empty()) {
+            const bool safe = queueFolder.size() <= 100 &&
+                std::all_of(queueFolder.begin(), queueFolder.end(), [](unsigned char c) {
+                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '_';
+                });
+            if (!safe || cfgCopy.outputDir.empty()) {
+                queueFailure();
+                return;
+            }
+            cfgCopy.outputDir = rdlp::WideToUtf8((fs::path(rdlp::Utf8ToWide(cfgCopy.outputDir)) /
+                rdlp::Utf8ToWide(queueFolder)).wstring());
         }
 
         if (!cfgCopy.outputDir.empty()) {
@@ -329,10 +374,18 @@ void HandleWebMessage(const std::string& rawJson) {
             fs::create_directories(fs::path(rdlp::Utf8ToWide(cfgCopy.outputDir)), ec);
         }
 
-        auto args = rdlp::ToolManager::BuildYtDlpArgs(cfgCopy, urls, toolsCopy.ffmpegPath, true);
+        auto args = rdlp::ToolManager::BuildYtDlpArgs(cfgCopy, urls, toolsCopy.ffmpegPath, true, !queueFolder.empty());
         std::wstring ytdlpW = rdlp::Utf8ToWide(toolsCopy.ytdlpPath);
         std::wstring workDirW = rdlp::Utf8ToWide(cfgCopy.outputDir);
         std::string cmdPreview = rdlp::ToolManager::BuildPreviewCommand(cfgCopy, rawUrl, toolsCopy);
+        auto session = std::make_shared<json>(json{
+            {"url", rawUrl}, {"config", cfgCopy.ToJson()}, {"status", "running"},
+            {"percent", 0}, {"phase", "initializing"}, {"destination", ""},
+            {"updated", static_cast<long long>(std::time(nullptr))}
+        });
+        auto lastSaved = std::make_shared<ULONGLONG>(GetTickCount64());
+        const std::string sessionFolder = cfgCopy.outputDir;
+        rdlp::SaveDownloadSession(sessionFolder, *session);
 
         PostToWebUi(json{
             {"type", "started"},
@@ -354,7 +407,16 @@ void HandleWebMessage(const std::string& rawJson) {
                 {"level", ClassifyConsoleLine(line)}
             });
         };
-        cb.onProgress = [](const rdlp::DownloadProgress& p) {
+        cb.onProgress = [session, lastSaved, sessionFolder](const rdlp::DownloadProgress& p) {
+            (*session)["percent"] = p.percent < 0 ? 0 : p.percent;
+            (*session)["phase"] = p.phase;
+            if (!p.destination.empty()) (*session)["destination"] = p.destination;
+            (*session)["updated"] = static_cast<long long>(std::time(nullptr));
+            auto now = GetTickCount64();
+            if (now - *lastSaved >= 2000) {
+                rdlp::SaveDownloadSession(sessionFolder, *session);
+                *lastSaved = now;
+            }
             PostToWebUi(json{
                 {"type", "progress"},
                 {"percent", p.percent},
@@ -367,7 +429,11 @@ void HandleWebMessage(const std::string& rawJson) {
                 {"itemTotal", p.itemTotal}
             });
         };
-        cb.onFinished = [](DWORD exitCode, bool aborted, const std::string& finalPhase) {
+        cb.onFinished = [session, sessionFolder](DWORD exitCode, bool aborted, const std::string& finalPhase) {
+            (*session)["status"] = (!aborted && exitCode == 0) ? "completed" : "interrupted";
+            (*session)["phase"] = finalPhase;
+            (*session)["updated"] = static_cast<long long>(std::time(nullptr));
+            rdlp::SaveDownloadSession(sessionFolder, *session);
             PostToWebUi(json{
                 {"type", "finished"},
                 {"exitCode", static_cast<unsigned long>(exitCode)},
@@ -377,6 +443,8 @@ void HandleWebMessage(const std::string& rawJson) {
         };
 
         if (!g_app->runner.Start(ytdlpW, args, workDirW, std::move(cb))) {
+            (*session)["status"] = "interrupted";
+            rdlp::SaveDownloadSession(sessionFolder, *session);
             PostToWebUi(json{
                 {"type", "finished"},
                 {"exitCode", 1},
@@ -417,6 +485,7 @@ void HandleWebMessage(const std::string& rawJson) {
                 {"path", chosen},
                 {"preview", preview}
             });
+            RequestLibraryScan();
         }
     } else if (type == "browse_cookies") {
         std::string init;
@@ -582,6 +651,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 g_app->shuttingDown.store(true);
                 g_app->runner.Abort();
                 g_app->runner.Wait();
+                if (g_app->library) g_app->library->Stop();
                 g_app->webview.Cleanup();
             }
             DestroyWindow(hwnd);
@@ -669,6 +739,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         return 1;
     }
     app.hwnd = hwnd;
+    app.library = std::make_unique<rdlp::MediaLibrary>([](const json& message) { PostToWebUi(message); });
     ApplyWindows11RoyalChrome(hwnd);
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 

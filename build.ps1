@@ -22,6 +22,7 @@ if ($LASTEXITCODE -ne 0) { throw "windres failed" }
 
 $CppFiles = @(
     "src\main.cpp",
+    "src\media_library.cpp",
     "src\process_runner.cpp",
     "src\tool_manager.cpp",
     "src\webview_host.cpp"

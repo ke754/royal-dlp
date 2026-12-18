@@ -66,7 +66,14 @@
     <main class="dashboard">
       <!-- 1. URL INPUT & COOKIES PANEL -->
       <section class="royal-card input-section">
-        <div class="url-row">
+        <div class="queue-mode-row">
+          <label for="inputMode" data-i18n="input_mode">Download source</label>
+          <select id="inputMode" class="royal-select">
+            <option value="single" data-i18n="input_single">Single link</option>
+            <option value="queue" data-i18n="input_queue">Download list</option>
+          </select>
+        </div>
+        <div id="singleUrlRow" class="url-row">
           <div class="url-box">
             <span class="prompt-glyph">&gt;_</span>
             <input
@@ -85,6 +92,14 @@
             <span data-i18n="paste">PASTE</span>
           </button>
         </div>
+        <div id="queueControls" hidden>
+          <label for="queueInput" data-i18n="queue_label">Links, one per line</label>
+          <textarea id="queueInput" class="royal-input-sm" dir="ltr" rows="5" spellcheck="false"
+            placeholder="https://..."></textarea>
+          <p class="playlist-note" data-i18n="queue_note">Each link gets its own folder. Downloads run in order.</p>
+          <button id="btnPasteQueue" class="btn-subtle-gold" type="button" data-i18n="paste">PASTE</button>
+        </div>
+        <p id="queueStatus" role="status" hidden></p>
 
         <div class="session-row">
           <div class="session-group">
@@ -244,6 +259,7 @@
           </label>
         </div>
 
+        <p class="playlist-note" data-i18n="playlist_note">YouTube playlist pages are downloaded into a folder per playlist automatically.</p>
         <div class="dest-row">
           <span class="dest-label" data-i18n="dest_label">Destination</span>
           <div class="dest-path-box" dir="ltr">
@@ -251,6 +267,43 @@
           </div>
           <button id="btnBrowseFolder" class="btn-subtle-gold" type="button" data-i18n="browse_folder">Browse</button>
           <button id="btnOpenFolder" class="btn-subtle" type="button" data-i18n="open_folder">Open Folder</button>
+        </div>
+      </section>
+
+      <section class="royal-card library-panel">
+        <div class="library-heading">
+          <div>
+            <h2 data-i18n="lib_title">Folder library</h2>
+            <p data-i18n="lib_desc">Inspect downloaded media and interrupted transfers in the selected folder.</p>
+          </div>
+          <button id="btnScanLibrary" class="btn-subtle-gold" type="button" data-i18n="lib_scan">Scan folder</button>
+        </div>
+        <div id="librarySession" class="library-session" hidden>
+          <div>
+            <strong data-i18n="lib_session">Last download</strong>
+            <p id="librarySessionText"></p>
+          </div>
+          <button id="btnResumeLibrary" class="btn-subtle-gold" type="button" data-i18n="lib_resume" hidden>Resume download</button>
+        </div>
+        <div class="library-controls">
+          <input id="librarySearch" class="royal-input-sm" type="search" data-i18n-placeholder="lib_search" placeholder="Search files" />
+          <select id="librarySort" class="royal-select" aria-label="Sort">
+            <option value="name" data-i18n="lib_sort_name">Name</option>
+            <option value="height" data-i18n="lib_sort_height">Resolution</option>
+            <option value="bytes" data-i18n="lib_sort_size">Size</option>
+          </select>
+        </div>
+        <p id="libraryStatus" role="status"></p>
+        <p id="librarySummary"></p>
+        <div class="library-table-wrap">
+          <table class="library-table">
+            <thead><tr>
+              <th data-i18n="lib_name">File</th><th data-i18n="lib_format">Format</th>
+              <th data-i18n="lib_quality">Quality</th><th data-i18n="lib_size">Size</th>
+              <th data-i18n="lib_state">Status</th>
+            </tr></thead>
+            <tbody id="libraryRows"></tbody>
+          </table>
         </div>
       </section>
 

@@ -2,6 +2,12 @@
 
 Native Windows desktop wrapper for `yt-dlp` and `FFmpeg`, combining a fast C++20 Win32 backend with a Royal Obsidian HTML5/CSS3/JS WebView2 interface.
 
+## Download lists
+
+Choose **Download list** in the download source selector and enter one HTTP or HTTPS link per line. Royal dlp processes the links in order and creates a separate folder for each link under the selected destination. Folder names use the host and a stable identifier derived from the link. YouTube playlist pages also create a folder for each playlist.
+
+The list is saved with the application settings. If interrupted, run the list again to reuse existing files and resumable partial downloads. A failed link is counted and the next link is attempted. Stop ends the current download and the remaining list.
+
 ## Architecture
 
 - **Backend (`src/`)**:

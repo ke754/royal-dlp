@@ -12,12 +12,36 @@
 #include <shlobj.h>
 #include <filesystem>
 #include <fstream>
+#include <algorithm>
+#include <cctype>
 #include <set>
 #include <sstream>
 
 namespace rdlp {
 
 namespace fs = std::filesystem;
+
+namespace {
+bool IsYouTubePlaylistPage(const std::string& url) {
+    auto scheme = url.find("://");
+    if (scheme == std::string::npos) return false;
+    auto hostStart = scheme + 3;
+    auto pathStart = url.find('/', hostStart);
+    if (pathStart == std::string::npos) return false;
+    auto host = url.substr(hostStart, pathStart - hostStart);
+    std::transform(host.begin(), host.end(), host.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (host != "youtube.com" && host != "www.youtube.com" && host != "m.youtube.com" && host != "music.youtube.com") return false;
+    auto path = url.substr(pathStart, url.find_first_of("?#", pathStart) - pathStart);
+    while (path.size() > 1 && path.back() == '/') path.pop_back();
+    if (path == "/playlist") return true;
+    auto last = path.rfind('/');
+    if (last == std::string::npos || path.substr(last) != "/playlists") return false;
+    auto channel = path.substr(1, last - 1);
+    if (channel.empty()) return false;
+    return channel[0] == '@' || channel.rfind("channel/", 0) == 0 ||
+        channel.rfind("user/", 0) == 0 || channel.rfind("c/", 0) == 0;
+}
+} // namespace
 
 nlohmann::json AppConfig::ToJson() const {
     return nlohmann::json{
@@ -39,7 +63,9 @@ nlohmann::json AppConfig::ToJson() const {
         {"noPlaylist", noPlaylist},
         {"writeThumbnail", writeThumbnail},
         {"embedThumbnail", embedThumbnail},
-        {"embedMetadata", embedMetadata}
+        {"embedMetadata", embedMetadata},
+        {"queueMode", queueMode},
+        {"queueText", queueText}
     };
 }
 
@@ -66,6 +92,8 @@ AppConfig AppConfig::FromJson(const nlohmann::json& j) {
     getStr("videoContainer", c.videoContainer);
     getStr("outputTemplate", c.outputTemplate);
     getStr("customFlags", c.customFlags);
+    getStr("queueText", c.queueText);
+    getBool("queueMode", c.queueMode);
     getBool("noPlaylist", c.noPlaylist);
     getBool("writeThumbnail", c.writeThumbnail);
     getBool("embedThumbnail", c.embedThumbnail);
@@ -299,9 +327,11 @@ std::vector<std::wstring> ToolManager::BuildYtDlpArgs(
     const AppConfig& req,
     const std::vector<std::string>& urlsUtf8,
     const std::string& ffmpegPathUtf8,
-    bool includeInternalFlags
+    bool includeInternalFlags,
+    bool isolatedDownload
 ) {
     std::vector<std::wstring> args;
+    const bool groupPlaylists = std::any_of(urlsUtf8.begin(), urlsUtf8.end(), IsYouTubePlaylistPage);
 
     if (includeInternalFlags) {
         args.push_back(L"--color");
@@ -311,8 +341,14 @@ std::vector<std::wstring> ToolManager::BuildYtDlpArgs(
     // yt-dlp resumes partial .part files by default. Make that behavior
     // explicit and persist completed IDs so later runs skip them reliably.
     args.push_back(L"--continue");
-    args.push_back(L"--download-archive");
-    args.push_back(GetDownloadArchivePath().wstring());
+    // A video can belong to several playlists. A global archive would skip it
+    // in every folder after its first appearance.
+    if (!groupPlaylists && !isolatedDownload) {
+        args.push_back(L"--download-archive");
+        args.push_back(GetDownloadArchivePath().wstring());
+    } else {
+        args.push_back(L"--no-download-archive");
+    }
 
     if (!ffmpegPathUtf8.empty()) {
         std::wstring ffDir = fs::path(Utf8ToWide(ffmpegPathUtf8)).parent_path().wstring();
@@ -355,7 +391,9 @@ std::vector<std::wstring> ToolManager::BuildYtDlpArgs(
         }
     }
 
-    if (req.noPlaylist) {
+    if (groupPlaylists) {
+        args.push_back(L"--yes-playlist");
+    } else if (req.noPlaylist) {
         args.push_back(L"--no-playlist");
     }
     if (req.writeThumbnail) {
@@ -373,7 +411,14 @@ std::vector<std::wstring> ToolManager::BuildYtDlpArgs(
         args.push_back(Utf8ToWide(req.outputDir));
     }
 
-    if (!req.outputTemplate.empty() && req.outputTemplate != "%(title)s.%(ext)s") {
+    if (groupPlaylists) {
+        args.push_back(L"-o");
+        if (req.outputTemplate.empty() || req.outputTemplate == "%(title)s.%(ext)s") {
+            args.push_back(L"%(playlist|Playlists)s/%(playlist_index&{} - |)s%(title)s [%(id)s].%(ext)s");
+        } else {
+            args.push_back(L"%(playlist|Playlists)s/" + Utf8ToWide(req.outputTemplate));
+        }
+    } else if (!req.outputTemplate.empty() && req.outputTemplate != "%(title)s.%(ext)s") {
         args.push_back(L"-o");
         args.push_back(Utf8ToWide(req.outputTemplate));
     }

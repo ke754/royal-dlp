@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_executable(royal-dlp WIN32
     src/main.cpp
+    src/media_library.cpp
     src/process_runner.cpp
     src/tool_manager.cpp
     src/webview_host.cpp

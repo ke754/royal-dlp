@@ -34,6 +34,11 @@
       video_container: "Container",
       custom_flags_label: "Custom CLI Flags",
       opt_no_playlist: "Single Item (--no-playlist)",
+      playlist_note: "YouTube playlist pages are downloaded into a folder per playlist automatically.",
+      input_mode: "Download source", input_single: "Single link", input_queue: "Download list",
+      queue_label: "Links, one per line", queue_note: "Each link gets its own folder. Downloads run in order.",
+      queue_invalid: "Enter valid HTTP or HTTPS links, one per line.", queue_item: "Download",
+      queue_finished: "List finished", queue_failed: "Failed", queue_stopped: "List stopped",
       opt_write_thumb: "Also save thumbnail image",
       opt_embed_thumb: "Embed thumbnail in media",
       opt_embed_meta: "Embed Metadata",
@@ -75,7 +80,16 @@
       toast_done: "Download completed successfully!",
       toast_aborted: "Download aborted",
       toast_error: "Process finished with an error. Check console log.",
-      item_prefix: "Item"
+      item_prefix: "Item",
+      lib_title: "Folder library", lib_desc: "Inspect media and interrupted transfers in the selected folder.",
+      lib_scan: "Scan folder", lib_session: "Last download", lib_resume: "Resume download",
+      lib_search: "Search files", lib_sort_name: "Name", lib_sort_height: "Resolution", lib_sort_size: "Size",
+      lib_name: "File", lib_format: "Format", lib_quality: "Quality", lib_size: "Size", lib_state: "Status",
+      lib_scanning: "Scanning folder…", lib_empty: "No media found", lib_done: "Scan complete",
+      lib_error: "Folder could not be scanned", lib_partial: "Partial", lib_complete: "File",
+      lib_unknown: "Unknown", lib_no_probe: "Install ffprobe alongside FFmpeg for quality details.",
+      lib_limited: "Scan limit reached", lib_interrupted: "Interrupted", lib_running: "Running",
+      lib_completed: "Completed", lib_progress: "Last stream progress", lib_showing: "Showing first"
     },
     ar: {
       edition_badge: "الإصدار الملكي",
@@ -109,6 +123,11 @@
       video_container: "الحاوية",
       custom_flags_label: "أوامر إضافية (CLI Flags)",
       opt_no_playlist: "عنصر واحد فقط (--no-playlist)",
+      playlist_note: "روابط صفحة قوائم YouTube تُحفظ تلقائياً في مجلد مستقل لكل قائمة.",
+      input_mode: "مصدر التنزيل", input_single: "رابط واحد", input_queue: "قائمة تنزيل",
+      queue_label: "الروابط، رابط في كل سطر", queue_note: "لكل رابط مجلد مستقل. يبدأ التنزيل بالترتيب.",
+      queue_invalid: "أدخل روابط HTTP أو HTTPS صالحة، رابطاً في كل سطر.", queue_item: "تنزيل",
+      queue_finished: "انتهت القائمة", queue_failed: "فشل", queue_stopped: "توقفت القائمة",
       opt_write_thumb: "حفظ نسخة منفصلة من الصورة المصغّرة",
       opt_embed_thumb: "تضمين الصورة المصغّرة داخل الملف",
       opt_embed_meta: "دمج البيانات الوصفية",
@@ -150,7 +169,16 @@
       toast_done: "تم التحميل بنجاح!",
       toast_aborted: "تم إيقاف عملية التحميل",
       toast_error: "انتهت العملية بوجود خطأ. راجع سجل الكونسول.",
-      item_prefix: "ملف"
+      item_prefix: "ملف",
+      lib_title: "مكتبة المجلد", lib_desc: "فحص الوسائط وعمليات التحميل المتوقفة في المجلد المحدد.",
+      lib_scan: "فحص المجلد", lib_session: "آخر تحميل", lib_resume: "استكمال التحميل",
+      lib_search: "ابحث في الملفات", lib_sort_name: "الاسم", lib_sort_height: "الدقة", lib_sort_size: "الحجم",
+      lib_name: "الملف", lib_format: "الصيغة", lib_quality: "الجودة", lib_size: "الحجم", lib_state: "الحالة",
+      lib_scanning: "جاري فحص المجلد…", lib_empty: "لم يتم العثور على وسائط", lib_done: "اكتمل الفحص",
+      lib_error: "تعذر فحص المجلد", lib_partial: "غير مكتمل", lib_complete: "ملف",
+      lib_unknown: "غير معروف", lib_no_probe: "ضع ffprobe بجوار FFmpeg لعرض تفاصيل الجودة.",
+      lib_limited: "تم بلوغ حد الفحص", lib_interrupted: "متوقف", lib_running: "قيد التشغيل",
+      lib_completed: "مكتمل", lib_progress: "تقدم آخر بث", lib_showing: "عرض أول"
     }
   };
 
@@ -174,13 +202,17 @@
       noPlaylist: true,
       writeThumbnail: false,
       embedThumbnail: true,
-      embedMetadata: false
+      embedMetadata: false,
+      queueMode: false,
+      queueText: ""
     },
     tools: {},
     cookies: {},
     running: false,
     phase: "idle",
-    activeProgressLineEl: null
+    activeProgressLineEl: null,
+    library: { scanId: null, items: [], session: null, hasProbe: false, scanning: false, error: false, limited: false },
+    queue: null
   };
 
   const $ = (id) => document.getElementById(id);
@@ -311,6 +343,9 @@
     btnDl.classList.toggle("running", running);
     btnAb.disabled = !running;
     $("downloadBtnText").textContent = running ? t("running_engine") : t("run_engine");
+    $("inputMode").disabled = running;
+    $("queueInput").disabled = running;
+    $("btnPasteQueue").disabled = running;
   }
 
   function renderToolsStatus() {
@@ -393,6 +428,9 @@
   }
 
   function syncFormFromConfig() {
+    $("inputMode").value = state.config.queueMode ? "queue" : "single";
+    $("queueInput").value = state.config.queueText || "";
+    renderInputMode();
     $("audioFormatSelect").value = state.config.audioFormat || "mp3";
     $("audioQualitySelect").value = state.config.audioQuality || "0";
     $("videoQualitySelect").value = state.config.videoQuality || "1080";
@@ -414,8 +452,123 @@
     postBridge({
       type: "update_config",
       config: state.config,
-      url: $("urlInput").value.trim()
+      url: state.config.queueMode ? ($("queueInput").value.split(/\r?\n/).find(x => x.trim()) || "").trim() : $("urlInput").value.trim()
     });
+  }
+
+  function renderInputMode() {
+    const queue = Boolean(state.config.queueMode);
+    $("singleUrlRow").hidden = queue;
+    $("queueControls").hidden = !queue;
+  }
+
+  function makeQueue() {
+    const links = $("queueInput").value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    if (!links.length) return null;
+    const used = new Set();
+    const items = [];
+    for (const link of links) {
+      let url;
+      try {
+        url = new URL(link);
+        if (!["http:", "https:"].includes(url.protocol) || /\s/.test(link)) return null;
+      } catch (_) { return null; }
+      let hash = 2166136261;
+      for (let i = 0; i < link.length; i++) hash = Math.imul(hash ^ link.charCodeAt(i), 16777619) >>> 0;
+      const base = (url.hostname.replace(/[^a-zA-Z0-9-]/g, "-").slice(0, 45) || "media") + " - " + hash.toString(16).padStart(8, "0");
+      let folder = base;
+      let suffix = 2;
+      while (used.has(folder.toLowerCase())) folder = base + " - " + suffix++;
+      used.add(folder.toLowerCase());
+      items.push({ url: link, folder });
+    }
+    return items;
+  }
+
+  function startQueueItem() {
+    const queue = state.queue;
+    const item = queue.items[queue.index];
+    $("queueStatus").hidden = false;
+    $("queueStatus").textContent = t("queue_item") + " " + (queue.index + 1) + " / " + queue.items.length + " · " + item.folder;
+    setProgressUI({ percent: 0, size: "--", speed: "--", eta: "--", phase: "initializing" });
+    postBridge({ type: "start_download", config: queue.config, url: item.url, queueFolder: item.folder });
+  }
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes < 0) return "--";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let unit = 0;
+    while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
+    return bytes.toFixed(unit ? 1 : 0) + " " + units[unit];
+  }
+
+  function formatDuration(seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return "";
+    const s = Math.floor(seconds);
+    return Math.floor(s / 3600) + ":" + String(Math.floor(s / 60) % 60).padStart(2, "0") +
+      ":" + String(s % 60).padStart(2, "0");
+  }
+
+  function renderLibrary() {
+    const lib = state.library;
+    const status = lib.error ? t("lib_error") : lib.scanning ? t("lib_scanning") : t("lib_done");
+    $("libraryStatus").textContent = status + " · " + lib.items.length +
+      (lib.limited ? " · " + t("lib_limited") : "") +
+      (!lib.hasProbe && !lib.scanning && !lib.error ? " · " + t("lib_no_probe") : "");
+    const formats = [...new Set(lib.items.map(x => x.format).filter(Boolean))].sort();
+    const heights = [...new Set(lib.items.map(x => x.height).filter(x => x > 0))].sort((a, b) => b - a);
+    $("librarySummary").textContent = formats.length ?
+      formats.map(x => x.toUpperCase()).join(" · ") + (heights.length ? " | " + heights.map(x => x + "p").join(" · ") : "") :
+      (!lib.scanning && !lib.error ? t("lib_empty") : "");
+    const session = lib.session;
+    $("librarySession").hidden = !session;
+    if (session) {
+      const labels = { running: "lib_running", interrupted: "lib_interrupted", completed: "lib_completed" };
+      const when = session.updated ? new Date(session.updated * 1000).toLocaleString(state.lang) : "";
+      const displayedStatus = session.status === "running" && !state.running ? "interrupted" : session.status;
+      $("librarySessionText").textContent = [t(labels[displayedStatus] || "lib_unknown"),
+        t("lib_progress") + " " + Math.round(session.percent || 0) + "%", when, session.destination || ""].filter(Boolean).join(" · ");
+      $("btnResumeLibrary").hidden = session.status === "completed" || !session.url || !session.config;
+      $("btnResumeLibrary").disabled = state.running;
+    }
+    const query = $("librarySearch").value.trim().toLocaleLowerCase();
+    const sort = $("librarySort").value;
+    const items = lib.items.filter(x => (x.name || "").toLocaleLowerCase().includes(query));
+    items.sort((a, b) => (sort === "name" ? 0 : (b[sort] || 0) - (a[sort] || 0)) ||
+      (a.name || "").localeCompare(b.name || "", state.lang));
+    const fragment = document.createDocumentFragment();
+    for (const item of items.slice(0, 500)) {
+      const row = document.createElement("tr");
+      const qualityParts = [];
+      if (item.height) qualityParts.push(item.width + " × " + item.height + " (" + item.height + "p)");
+      if (item.codecs) qualityParts.push(item.codecs);
+      if (item.bitrate > 0) qualityParts.push(Math.round(item.bitrate / 1000) + " kbps");
+      if (item.duration > 0) qualityParts.push(formatDuration(item.duration));
+      const quality = qualityParts.join(" · ") || t("lib_unknown");
+      for (const value of [item.name, (item.format || "").toUpperCase(), quality,
+          formatBytes(item.bytes), t(item.partial ? "lib_partial" : "lib_complete")]) {
+        const cell = document.createElement("td");
+        cell.textContent = value || "--";
+        row.appendChild(cell);
+      }
+      row.title = [item.path, item.codecs].filter(Boolean).join(" · ");
+      fragment.appendChild(row);
+    }
+    $("libraryRows").replaceChildren(fragment);
+    if (items.length > 500) $("librarySummary").textContent += " · " + t("lib_showing") + " 500";
+  }
+
+  function scanLibrary() {
+    postBridge({ type: "scan_library" });
+  }
+
+  let libraryRenderTimer = null;
+  function scheduleLibraryRender() {
+    if (libraryRenderTimer !== null) return;
+    libraryRenderTimer = setTimeout(() => {
+      libraryRenderTimer = null;
+      renderLibrary();
+    }, 150);
   }
 
   // Event Bindings
@@ -439,12 +592,25 @@
     $("btnLang").addEventListener("click", () => {
       const next = state.lang === "en" ? "ar" : "en";
       applyLanguage(next);
+      renderLibrary();
       notifyConfigUpdate();
     });
 
     $("pillYtdlp").addEventListener("click", () => postBridge({ type: "browse_tool", tool: "ytdlp" }));
     $("pillFfmpeg").addEventListener("click", () => postBridge({ type: "browse_tool", tool: "ffmpeg" }));
     $("btnRefreshTools").addEventListener("click", () => postBridge({ type: "refresh_tools" }));
+
+    $("inputMode").addEventListener("change", (e) => {
+      state.config.queueMode = e.target.value === "queue";
+      $("queueStatus").hidden = true;
+      renderInputMode();
+      notifyConfigUpdate();
+    });
+    $("queueInput").addEventListener("input", (e) => {
+      state.config.queueText = e.target.value;
+      notifyConfigUpdate();
+    });
+    $("btnPasteQueue").addEventListener("click", () => postBridge({ type: "paste_clipboard" }));
 
     $("urlInput").addEventListener("input", notifyConfigUpdate);
     $("urlInput").addEventListener("keydown", (e) => {
@@ -526,12 +692,35 @@
     $("btnOpenFolder").addEventListener("click", () => {
       postBridge({ type: "open_folder", path: state.config.outputDir });
     });
+    $("btnScanLibrary").addEventListener("click", scanLibrary);
+    $("librarySearch").addEventListener("input", scheduleLibraryRender);
+    $("librarySort").addEventListener("change", renderLibrary);
+    $("btnResumeLibrary").addEventListener("click", () => {
+      const session = state.library.session;
+      if (state.running || !session || !session.url || !session.config) return;
+      const folder = state.config.outputDir;
+      const lang = state.lang;
+      state.config = Object.assign({}, state.config, session.config, { outputDir: folder, lang });
+      $("urlInput").value = session.url;
+      syncFormFromConfig();
+      setProgressUI({ percent: 0, size: "--", speed: "--", eta: "--", phase: "initializing" });
+      postBridge({ type: "start_download", config: state.config, url: session.url });
+    });
 
     $("btnCopyCmd").addEventListener("click", () => {
       postBridge({ type: "copy_text", text: $("cmdPreviewText").textContent });
     });
 
     $("btnDownload").addEventListener("click", () => {
+      if (state.config.queueMode) {
+        const items = makeQueue();
+        if (!items) { showToast(t("queue_invalid"), "warn"); return; }
+        if (!state.tools.ytdlpFound) { showToast(t("toast_missing_ytdlp"), "warn"); return; }
+        state.queue = { items, index: 0, failures: 0, config: Object.assign({}, state.config) };
+        setRunningState(true);
+        startQueueItem();
+        return;
+      }
       const url = $("urlInput").value.trim();
       if (!url) {
         showToast(t("toast_missing_url"), "warn");
@@ -571,6 +760,7 @@
             if (msg.preview) $("cmdPreviewText").textContent = msg.preview;
             setRunningState(Boolean(msg.running));
             updateMaxIcon(Boolean(msg.maximized));
+            scanLibrary();
             break;
           }
           case "window_state": {
@@ -578,11 +768,34 @@
             break;
           }
           case "tools_status": {
+            const previousFfmpeg = state.tools.ffmpegPath;
             state.tools = msg.tools || {};
             if (msg.cookies) state.cookies = msg.cookies;
             renderToolsStatus();
             renderCookieStatus();
             if (msg.preview) $("cmdPreviewText").textContent = msg.preview;
+            if (previousFfmpeg !== state.tools.ffmpegPath) scanLibrary();
+            break;
+          }
+          case "library_begin": {
+            if (msg.folder !== state.config.outputDir) break;
+            state.library = { scanId: msg.scanId, items: [], session: msg.session || null,
+              hasProbe: Boolean(msg.hasProbe), scanning: true, error: false, limited: false };
+            renderLibrary();
+            break;
+          }
+          case "library_batch": {
+            if (msg.scanId !== state.library.scanId) break;
+            if (Array.isArray(msg.items)) state.library.items.push(...msg.items);
+            scheduleLibraryRender();
+            break;
+          }
+          case "library_done": {
+            if (msg.scanId !== state.library.scanId) break;
+            state.library.scanning = false;
+            state.library.error = Boolean(msg.error);
+            state.library.limited = Boolean(msg.limited);
+            renderLibrary();
             break;
           }
           case "preview": {
@@ -595,7 +808,13 @@
           }
           case "clipboard_text": {
             if (msg.text) {
-              $("urlInput").value = msg.text.trim();
+              if (state.config.queueMode) {
+                const input = $("queueInput");
+                input.value = [input.value.trim(), msg.text.trim()].filter(Boolean).join("\n");
+                state.config.queueText = input.value;
+              } else {
+                $("urlInput").value = msg.text.trim();
+              }
               notifyConfigUpdate();
             }
             break;
@@ -603,6 +822,8 @@
           case "picked_folder": {
             if (msg.path) {
               state.config.outputDir = msg.path;
+              state.library = { scanId: null, items: [], session: null, hasProbe: false, scanning: true, error: false, limited: false };
+              renderLibrary();
               $("destPathText").textContent = msg.path;
               $("destPathText").title = msg.path;
             }
@@ -621,6 +842,7 @@
           }
           case "started": {
             setRunningState(true);
+            renderLibrary();
             state.activeProgressLineEl = null;
             updatePhaseUI("initializing");
             break;
@@ -634,7 +856,24 @@
             break;
           }
           case "finished": {
+            if (state.queue) {
+              const queue = state.queue;
+              if (msg.exitCode !== 0 && !msg.aborted) queue.failures++;
+              if (!msg.aborted && queue.index + 1 < queue.items.length) {
+                queue.index++;
+                startQueueItem();
+                break;
+              }
+              $("queueStatus").textContent = t(msg.aborted ? "queue_stopped" : "queue_finished") +
+                " · " + t("queue_failed") + ": " + queue.failures;
+              state.queue = null;
+              if (queue.failures && !msg.aborted) {
+                msg.exitCode = 1;
+                msg.phase = "error";
+              }
+            }
             setRunningState(false);
+            scanLibrary();
             state.activeProgressLineEl = null;
             updatePhaseUI(msg.phase || "completed");
             if (msg.aborted) {

@@ -44,6 +44,8 @@ struct AppConfig {
     bool writeThumbnail = false;
     bool embedThumbnail = true;
     bool embedMetadata = false;
+    bool queueMode = false;
+    std::string queueText;
 
     nlohmann::json ToJson() const;
     static AppConfig FromJson(const nlohmann::json& j);
@@ -64,7 +66,8 @@ public:
         const AppConfig& req,
         const std::vector<std::string>& urlsUtf8,
         const std::string& ffmpegPathUtf8,
-        bool includeInternalFlags = true
+        bool includeInternalFlags = true,
+        bool isolatedDownload = false
     );
 
     static std::string BuildPreviewCommand(

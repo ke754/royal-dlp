@@ -437,21 +437,33 @@ bool ProcessRunner::RunQuickCapture(
         return false;
     }
 
+    // Drain while the process runs so a full pipe cannot deadlock it. Reading
+    // after closing the pipe used to race the reader and truncate JSON output.
     std::string raw;
-    std::thread reader([&]() {
-        char buf[2048];
-        DWORD n = 0;
-        while (ReadFile(readPipe, buf, sizeof(buf), &n, nullptr) && n > 0) {
+    const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    bool timedOut = false;
+    while (true) {
+        DWORD available = 0;
+        if (PeekNamedPipe(readPipe, nullptr, 0, nullptr, &available, nullptr) && available) {
+            char buf[4096];
+            DWORD n = 0;
+            if (!ReadFile(readPipe, buf, std::min<DWORD>(available, sizeof(buf)), &n, nullptr) || !n) break;
             raw.append(buf, n);
+            if (raw.size() > 2 * 1024 * 1024) { timedOut = true; break; }
+            continue;
         }
-    });
-
-    DWORD waitRes = WaitForSingleObject(pi.hProcess, timeoutMs);
-    if (waitRes == WAIT_TIMEOUT) {
+        if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
+            if (PeekNamedPipe(readPipe, nullptr, 0, nullptr, &available, nullptr) && available) continue;
+            break;
+        }
+        if (GetTickCount64() >= deadline) { timedOut = true; break; }
+        Sleep(10);
+    }
+    if (timedOut) {
         TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, 1000);
     }
     CloseHandle(readPipe);
-    if (reader.joinable()) reader.join();
 
     DWORD exitCode = 1;
     GetExitCodeProcess(pi.hProcess, &exitCode);
@@ -459,7 +471,7 @@ bool ProcessRunner::RunQuickCapture(
     CloseHandle(pi.hThread);
 
     outStdout = SanitizeUtf8(raw);
-    return waitRes != WAIT_TIMEOUT && exitCode == 0;
+    return !timedOut && exitCode == 0;
 }
 
 } // namespace rdlp
