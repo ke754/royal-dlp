@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -32,6 +32,10 @@ $runtimeVersion = Get-WebViewRuntimeVersion
 $defaultInstallDir = Join-Path $env:LOCALAPPDATA 'Programs\RoyalDlp'
 
 $form = New-Object System.Windows.Forms.Form
+$setupIcon = Join-Path $PSScriptRoot 'royal-setup.ico'
+if (Test-Path -LiteralPath $setupIcon -PathType Leaf) {
+    $form.Icon = New-Object System.Drawing.Icon($setupIcon)
+}
 $form.Text = 'Royal dlp Setup'
 $form.ClientSize = New-Object System.Drawing.Size(540, 310)
 $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
@@ -136,6 +140,7 @@ try {
     }
 
     $progressForm = New-Object System.Windows.Forms.Form
+    if ($form.Icon) { $progressForm.Icon = $form.Icon }
     $progressForm.Text = 'Royal dlp Setup'
     $progressForm.ClientSize = New-Object System.Drawing.Size(430, 110)
     $progressForm.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog

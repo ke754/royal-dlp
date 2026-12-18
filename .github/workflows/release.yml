@@ -1,0 +1,32 @@
+name: Publish Royal dlp setup
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - RoyalDlp-Setup.exe
+      - assets/royal-setup.png
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish installer and artwork
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: setup-v2.1.${{ github.run_number }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" RoyalDlp-Setup.exe assets/royal-setup.png --clobber
+          else
+            gh release create "$TAG" RoyalDlp-Setup.exe assets/royal-setup.png \
+              --target "$GITHUB_SHA" --title "Royal dlp Setup $TAG" \
+              --notes "Windows installer with Royal dlp setup icon. Includes the original setup artwork."
+          fi
