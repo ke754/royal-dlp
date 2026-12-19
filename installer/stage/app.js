@@ -3,6 +3,17 @@
 
   const I18N = {
     en: {
+      platform_label: "Platform", platform_auto: "Detect automatically",
+      update_ytdlp: "Update selected yt-dlp",
+      update_ytdlp_note: "Uses the selected executable's built-in updater. Standalone yt-dlp supports this command.",
+      tiktok_ready: "TikTok · Combined audio and video preferred",
+      tiktok_no_ffmpeg: "FFmpeg not found. Video downloads require a combined audio/video format.",
+      tiktok_no_impersonation: "Chrome impersonation is unavailable in this yt-dlp build.",
+      tiktok_impersonation: "Chrome impersonation available.",
+      tiktok_403: "TikTok denied the request. Check your connection and update yt-dlp. Access may still be restricted.",
+      tiktok_extract: "TikTok extraction failed. Try updating yt-dlp or checking the link.",
+      ytdlp_update_ok: "yt-dlp update command completed.", ytdlp_update_fail: "yt-dlp update failed. See the console.",
+      toast_missing_ffmpeg: "FFmpeg is required for MP3 conversion. Locate ffmpeg.exe first.",
       edition_badge: "ROYAL EDITION",
       auto_update: "Automatic updates", check_updates: "Check for updates", apply_update: "Restart and update",
       defer_update: "Later", update_ready: "Update ready", update_auto: "Restarts automatically when idle.",
@@ -104,6 +115,17 @@
       lib_completed: "Completed", lib_progress: "Last stream progress", lib_showing: "Showing first"
     },
     ar: {
+      platform_label: "المنصة", platform_auto: "اكتشاف تلقائي",
+      update_ytdlp: "تحديث yt-dlp المحدد",
+      update_ytdlp_note: "يشغّل محدّث الملف المحدد. الأمر متاح عادةً لنسخة yt-dlp المستقلة.",
+      tiktok_ready: "تيك توك · تفضيل فيديو مدمج بالصوت",
+      tiktok_no_ffmpeg: "FFmpeg غير موجود. يلزم توفر صيغة فيديو مدمجة بالصوت.",
+      tiktok_no_impersonation: "نسخة yt-dlp الحالية لا توفر محاكاة Chrome.",
+      tiktok_impersonation: "محاكاة Chrome متاحة.",
+      tiktok_403: "تيك توك رفض الطلب. راجع الاتصال وحدّث yt-dlp. قد يظل الوصول مقيدًا.",
+      tiktok_extract: "تعذر استخراج الفيديو من تيك توك. حدّث yt-dlp أو راجع الرابط.",
+      ytdlp_update_ok: "اكتمل أمر تحديث yt-dlp.", ytdlp_update_fail: "فشل تحديث yt-dlp. راجع سجل الكونسول.",
+      toast_missing_ffmpeg: "تحويل MP3 يحتاج FFmpeg. حدد ملف ffmpeg.exe أولاً.",
       edition_badge: "الإصدار الملكي",
       auto_update: "التحديث التلقائي", check_updates: "فحص التحديثات", apply_update: "إعادة التشغيل والتحديث",
       defer_update: "لاحقاً", update_ready: "التحديث جاهز", update_auto: "سيُعاد التشغيل تلقائياً عند خلو الأداة.",
@@ -210,6 +232,7 @@
     lang: "en",
     config: {
       lang: "en",
+      platform: "auto",
       ytdlpPath: "",
       ffmpegPath: "",
       outputDir: "",
@@ -242,7 +265,8 @@
     channel: null,
     history: { items: [], channels: [] },
     updateVersion: "",
-    updateDeferred: false
+    updateDeferred: false,
+    toolUpdating: false, tiktokHintShown: false
   };
 
   const $ = (id) => document.getElementById(id);
@@ -370,6 +394,9 @@
 
   function setRunningState(running) {
     state.running = running;
+    if (running) state.tiktokHintShown = false;
+    $("platformSelect").disabled = running;
+    $("btnUpdateYtdlp").disabled = running || state.toolUpdating || !state.tools.ytdlpFound;
     const btnDl = $("btnDownload");
     const btnAb = $("btnAbort");
     btnDl.disabled = running;
@@ -461,7 +488,27 @@
         : `-f "bv*[height<=${vq}]+ba/b[height<=${vq}]"`;
   }
 
+  function renderPlatform() {
+    let platform = state.config.platform || "auto";
+    if (platform === "auto") {
+      const link = state.config.queueMode ? $("queueInput").value.trim().split(/\r?\n/)[0] : $("urlInput").value.trim();
+      try {
+        const host = new URL(link).hostname.toLowerCase();
+        if (host === "tiktok.com" || host.endsWith(".tiktok.com")) platform = "tiktok";
+      } catch (_) {}
+    }
+    document.body.dataset.platform = platform === "tiktok" ? "tiktok" : "youtube";
+    $("tiktokTools").hidden = platform !== "tiktok";
+    const status = [t("tiktok_ready"), t(state.tools.ffmpegFound ? "tiktok_impersonation" : "tiktok_no_ffmpeg")];
+    if (!state.tools.chromeImpersonation && state.tools.ffmpegFound) status[1] = t("tiktok_no_impersonation");
+    if (!state.tools.chromeImpersonation && !state.tools.ffmpegFound) status.push(t("tiktok_no_impersonation"));
+    $("tiktokStatus").textContent = status.join(" · ");
+    $("btnUpdateYtdlp").disabled = state.running || state.toolUpdating || !state.tools.ytdlpFound;
+  }
+
   function syncFormFromConfig() {
+    $("platformSelect").value = state.config.platform || "auto";
+    renderPlatform();
     $("chkAutoUpdate").checked = Boolean(state.config.autoUpdate);
     $("inputMode").value = state.config.queueMode ? "queue" : "single";
     $("queueInput").value = state.config.queueText || "";
@@ -485,6 +532,7 @@
   }
 
   function notifyConfigUpdate() {
+    renderPlatform();
     postBridge({
       type: "update_config",
       config: state.config,
@@ -619,10 +667,10 @@
   function scheduleUpdate() {
     if (updateTimer !== null) { clearTimeout(updateTimer); updateTimer = null; }
     $("btnApplyUpdate").disabled = state.running;
-    if (state.updateVersion && state.config.autoUpdate && !state.running && !state.updateDeferred) {
+    if (state.updateVersion && state.config.autoUpdate && !state.running && !state.toolUpdating && !state.updateDeferred) {
       updateTimer = setTimeout(() => {
         updateTimer = null;
-        if (!state.running && !state.updateDeferred) postBridge({ type: "apply_update" });
+        if (!state.running && !state.toolUpdating && !state.updateDeferred) postBridge({ type: "apply_update" });
       }, 15000);
     }
   }
@@ -785,6 +833,17 @@
     $("pillYtdlp").addEventListener("click", () => postBridge({ type: "browse_tool", tool: "ytdlp" }));
     $("pillFfmpeg").addEventListener("click", () => postBridge({ type: "browse_tool", tool: "ffmpeg" }));
     $("btnRefreshTools").addEventListener("click", () => postBridge({ type: "refresh_tools" }));
+    $("platformSelect").addEventListener("change", (e) => {
+      state.config.platform = e.target.value;
+      notifyConfigUpdate();
+    });
+    $("btnUpdateYtdlp").addEventListener("click", () => {
+      if (state.running || state.toolUpdating || !state.tools.ytdlpFound) return;
+      state.toolUpdating = true;
+      renderPlatform();
+      scheduleUpdate();
+      postBridge({ type: "update_ytdlp" });
+    });
 
     $("inputMode").addEventListener("change", (e) => {
       state.config.queueMode = e.target.value === "queue";
@@ -979,9 +1038,19 @@
             state.tools = msg.tools || {};
             if (msg.cookies) state.cookies = msg.cookies;
             renderToolsStatus();
+            renderPlatform();
             renderCookieStatus();
             if (msg.preview) $("cmdPreviewText").textContent = msg.preview;
             if (previousFfmpeg !== state.tools.ffmpegPath) scanLibrary();
+            break;
+          }
+          case "ytdlp_update_done": {
+            state.toolUpdating = false;
+            renderPlatform();
+            scheduleUpdate();
+            appendConsoleLine(msg.output || "", msg.ok ? "info" : "error");
+            showToast(t(msg.ok ? "ytdlp_update_ok" : "ytdlp_update_fail"), msg.ok ? "success" : "warn");
+            postBridge({ type: "refresh_tools" });
             break;
           }
           case "library_begin": {
@@ -1056,6 +1125,16 @@
           }
           case "console": {
             appendConsoleLine(msg.line || "", msg.level || "info", Boolean(msg.replace));
+            if (!state.tiktokHintShown && document.body.dataset.platform === "tiktok") {
+              const line = msg.line || "";
+              if (/\b403\b|forbidden/i.test(line)) {
+                state.tiktokHintShown = true;
+                showToast(t("tiktok_403"), "warn");
+              } else if (/ERROR.*(?:extract|unsupported URL|TikTok)/i.test(line)) {
+                state.tiktokHintShown = true;
+                showToast(t("tiktok_extract"), "warn");
+              }
+            }
             break;
           }
           case "progress": {

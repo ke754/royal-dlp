@@ -23,6 +23,16 @@ namespace rdlp {
 namespace fs = std::filesystem;
 
 namespace {
+bool IsTikTokUrl(const std::string& url) {
+    auto scheme = url.find("://");
+    if (scheme == std::string::npos) return false;
+    auto start = scheme + 3;
+    auto end = url.find_first_of("/?#", start);
+    auto host = url.substr(start, end - start);
+    std::transform(host.begin(), host.end(), host.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return host == "tiktok.com" || (host.size() > 11 && host.ends_with(".tiktok.com"));
+}
+
 bool IsYouTubePlaylistPage(const std::string& url) {
     auto scheme = url.find("://");
     if (scheme == std::string::npos) return false;
@@ -48,6 +58,7 @@ nlohmann::json AppConfig::ToJson() const {
     return nlohmann::json{
         {"configVersion", 2},
         {"lang", lang},
+        {"platform", platform},
         {"ytdlpPath", ytdlpPath},
         {"ffmpegPath", ffmpegPath},
         {"outputDir", outputDir},
@@ -82,6 +93,8 @@ AppConfig AppConfig::FromJson(const nlohmann::json& j) {
         if (j.contains(k) && j[k].is_boolean()) dst = j[k].get<bool>();
     };
     getStr("lang", c.lang);
+    getStr("platform", c.platform);
+    if (c.platform != "auto" && c.platform != "youtube" && c.platform != "tiktok") c.platform = "auto";
     getStr("ytdlpPath", c.ytdlpPath);
     getStr("ffmpegPath", c.ffmpegPath);
     getStr("outputDir", c.outputDir);
@@ -175,6 +188,11 @@ ToolStatus ToolManager::DetectTools(const AppConfig& cfg, bool probeVersions) {
                     while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
                     status.ytdlpVersion = line;
                 }
+            }
+            std::string targets;
+            if (ProcessRunner::RunQuickCapture(ytdlpW, {L"--ignore-config", L"--list-impersonate-targets"}, targets, 10000)) {
+                std::transform(targets.begin(), targets.end(), targets.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                status.chromeImpersonation = targets.find("chrome") != std::string::npos;
             }
         }
     }
@@ -333,10 +351,18 @@ std::vector<std::wstring> ToolManager::BuildYtDlpArgs(
     const std::vector<std::string>& urlsUtf8,
     const std::string& ffmpegPathUtf8,
     bool includeInternalFlags,
-    bool isolatedDownload
+    bool isolatedDownload,
+    bool chromeImpersonation
 ) {
     std::vector<std::wstring> args;
     const bool groupPlaylists = std::any_of(urlsUtf8.begin(), urlsUtf8.end(), IsYouTubePlaylistPage);
+    const bool tiktok = !urlsUtf8.empty() && std::all_of(urlsUtf8.begin(), urlsUtf8.end(), IsTikTokUrl);
+    const bool hasFfmpeg = !ffmpegPathUtf8.empty();
+
+    if (tiktok) {
+        args.insert(args.end(), {L"--retries", L"5", L"--fragment-retries", L"5", L"--socket-timeout", L"30"});
+        if (chromeImpersonation) args.insert(args.end(), {L"--impersonate", L"chrome"});
+    }
 
     if (includeInternalFlags) {
         args.push_back(L"--color");
@@ -384,7 +410,11 @@ std::vector<std::wstring> ToolManager::BuildYtDlpArgs(
         args.push_back(L"ba");
     } else if (req.mode == "video_hd") {
         args.push_back(L"-f");
-        if (req.videoQuality == "best" || req.videoQuality.empty()) {
+        if (tiktok) {
+            auto q = req.videoQuality == "best" || req.videoQuality.empty() ? L"" : L"[height<=" + Utf8ToWide(req.videoQuality) + L"]";
+            // Prefer a combined stream. Separate streams require FFmpeg.
+            args.push_back(L"b" + q + (hasFfmpeg ? L"/bv" + q + L"+ba" : L""));
+        } else if (req.videoQuality == "best" || req.videoQuality.empty()) {
             args.push_back(L"bv*+ba/b");
         } else {
             std::wstring q = Utf8ToWide(req.videoQuality);
@@ -404,10 +434,10 @@ std::vector<std::wstring> ToolManager::BuildYtDlpArgs(
     if (req.writeThumbnail) {
         args.push_back(L"--write-thumbnail");
     }
-    if (req.embedThumbnail) {
+    if (req.embedThumbnail && (!tiktok || hasFfmpeg)) {
         args.push_back(L"--embed-thumbnail");
     }
-    if (req.embedMetadata) {
+    if (req.embedMetadata && (!tiktok || hasFfmpeg)) {
         args.push_back(L"--embed-metadata");
     }
 
@@ -466,7 +496,7 @@ std::string ToolManager::BuildPreviewCommand(
         urls.push_back("URL");
     }
 
-    auto args = BuildYtDlpArgs(req, urls, tools.ffmpegPath, false);
+    auto args = BuildYtDlpArgs(req, urls, tools.ffmpegPath, false, false, tools.chromeImpersonation);
     std::wstring exeName = L"yt-dlp.exe";
     std::wstring full = BuildCommandLineW(exeName, args);
     return WideToUtf8(full);

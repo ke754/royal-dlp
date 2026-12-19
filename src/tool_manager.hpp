@@ -10,6 +10,7 @@ struct ToolStatus {
     bool ytdlpFound = false;
     std::string ytdlpPath;
     std::string ytdlpVersion;
+    bool chromeImpersonation = false;
 
     bool ffmpegFound = false;
     std::string ffmpegPath;
@@ -27,6 +28,7 @@ struct CookieStatus {
 
 struct AppConfig {
     std::string lang = "en";
+    std::string platform = "auto";
     std::string ytdlpPath;
     std::string ffmpegPath;
     std::string outputDir;
@@ -69,7 +71,8 @@ public:
         const std::vector<std::string>& urlsUtf8,
         const std::string& ffmpegPathUtf8,
         bool includeInternalFlags = true,
-        bool isolatedDownload = false
+        bool isolatedDownload = false,
+        bool chromeImpersonation = false
     );
 
     static std::string BuildPreviewCommand(

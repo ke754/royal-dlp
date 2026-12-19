@@ -80,6 +80,22 @@
       </section>
       <!-- 1. URL INPUT & COOKIES PANEL -->
       <section class="royal-card input-section">
+        <div class="platform-row">
+          <div class="platform-heading">
+            <span class="platform-mark" aria-hidden="true">♪</span>
+            <label for="platformSelect" data-i18n="platform_label">Platform</label>
+          </div>
+          <select id="platformSelect" class="royal-select">
+            <option value="auto" data-i18n="platform_auto">Detect automatically</option>
+            <option value="youtube">YouTube</option>
+            <option value="tiktok">TikTok</option>
+          </select>
+        </div>
+        <div id="tiktokTools" class="platform-tools" hidden>
+          <p id="tiktokStatus" role="status"></p>
+          <button id="btnUpdateYtdlp" class="btn-subtle-gold" type="button" data-i18n="update_ytdlp">Update selected yt-dlp</button>
+          <p class="playlist-note" data-i18n="update_ytdlp_note">Updates the selected yt-dlp executable using its built-in updater.</p>
+        </div>
         <div class="queue-mode-row">
           <label for="inputMode" data-i18n="input_mode">Download source</label>
           <select id="inputMode" class="royal-select">

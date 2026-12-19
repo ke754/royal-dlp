@@ -1,5 +1,11 @@
 # Royal dlp — Royal Edition (C++20 & WebView2)
 
+## TikTok and YouTube
+
+Select a platform above the link field, or leave detection on automatic. TikTok uses a purple, black and red theme. TikTok downloads prefer a combined audio/video format and can merge separate streams when FFmpeg is available. Without FFmpeg, video downloads require a combined format. MP3 conversion requires FFmpeg.
+
+Royal dlp checks whether the selected yt-dlp supports Chrome impersonation and uses it for TikTok when available. The TikTok panel provides a button to run the selected executable's built-in updater. Standalone yt-dlp supports this command, while package-manager installations may need to be updated through their package manager. TikTok may still restrict access or change its extractor requirements. The console and localized hints help identify 403 and extraction errors.
+
 ## Updates and download history
 
 The installed app checks the latest GitHub release on startup and every six hours when automatic updates are enabled. It verifies the update package against the SHA-256 digest published by GitHub and the files against the package manifest. When idle, the app offers a short countdown before restarting to apply the update. The countdown can be postponed. Use Settings to check manually or disable automatic updates. Updates back up managed files and attempt rollback if installation fails. The first upgrade from versions without the updater requires the new setup installer.

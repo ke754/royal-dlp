@@ -60,6 +60,8 @@ struct AppState {
     std::atomic<bool> channelPreparing{false};
     std::atomic<bool> channelCancel{false};
     std::thread historyWorker, updateWorker;
+    std::thread toolUpdateWorker;
+    std::atomic<bool> toolUpdating{false}, toolUpdateCancel{false};
     std::atomic<bool> historyBusy{false}, historyCancel{false};
     std::atomic<bool> updateBusy{false}, updateCancel{false};
     std::string updatePackage, updateHash, updateVersion;
@@ -153,7 +155,7 @@ void StartUpdateCheck(bool manual) {
 }
 
 void ApplyReadyUpdate() {
-    if (g_app->runner.IsRunning() || g_app->channelPreparing.load()) return;
+    if (g_app->runner.IsRunning() || g_app->channelPreparing.load() || g_app->toolUpdating.load()) return;
     std::string package, hash;
     { std::lock_guard<std::mutex> lock(g_app->mu); package = g_app->updatePackage; hash = g_app->updateHash; }
     if (package.empty() || hash.size() != 64) return;
@@ -311,6 +313,7 @@ json ToolsToJson(const rdlp::ToolStatus& t) {
         {"ytdlpFound", t.ytdlpFound},
         {"ytdlpPath", t.ytdlpPath},
         {"ytdlpVersion", t.ytdlpVersion},
+        {"chromeImpersonation", t.chromeImpersonation},
         {"ffmpegFound", t.ffmpegFound},
         {"ffmpegPath", t.ffmpegPath},
         {"ffmpegVersion", t.ffmpegVersion}
@@ -457,8 +460,28 @@ void HandleWebMessage(const std::string& rawJson) {
                 PostToWebUi(json{{"type", "channel_failed"}, {"aborted", g_app->channelCancel.load()}});
             }
         });
+    } else if (type == "update_ytdlp") {
+        if (g_app->runner.IsRunning() || g_app->channelPreparing.load() || g_app->toolUpdating.exchange(true)) return;
+        if (g_app->toolUpdateWorker.joinable()) g_app->toolUpdateWorker.join();
+        g_app->historyCancel.store(true);
+        g_app->toolUpdateCancel.store(false);
+        std::string path;
+        { std::lock_guard<std::mutex> lock(g_app->mu); path = g_app->tools.ytdlpPath; }
+        g_app->toolUpdateWorker = std::thread([path]() {
+            std::string output;
+            bool ok = !path.empty() && rdlp::ProcessRunner::RunQuickCapture(
+                rdlp::Utf8ToWide(path), {L"--ignore-config", L"-U"}, output, 180000, &g_app->toolUpdateCancel);
+            PostToWebUi(json{{"type", "ytdlp_update_done"}, {"ok", ok}, {"output", output}});
+            g_app->toolUpdating.store(false);
+        });
     } else if (type == "start_download") {
         g_app->historyCancel.store(true);
+        if (g_app->toolUpdating.load()) {
+            PostToWebUi(json{{"type", "toast"}, {"level", "warn"}, {"text", "yt-dlp update is running."}});
+            if (msg.contains("queueFolder") || msg.contains("channelSection"))
+                PostToWebUi(json{{"type", "finished"}, {"exitCode", 1}, {"aborted", false}, {"phase", "error"}});
+            return;
+        }
         if (g_app->runner.IsRunning()) {
             PostToWebUi(json{{"type", "toast"}, {"level", "warn"}, {"key", "already_running"}});
             return;
@@ -501,6 +524,11 @@ void HandleWebMessage(const std::string& rawJson) {
             queueFailure();
             return;
         }
+        if (cfgCopy.mode == "audio_mp3" && !toolsCopy.ffmpegFound) {
+            PostToWebUi(json{{"type", "toast"}, {"level", "warn"}, {"key", "missing_ffmpeg"}});
+            queueFailure();
+            return;
+        }
         if (!queueFolder.empty()) {
             const bool safe = SafeQueueFolder(queueFolder);
             if (!safe || cfgCopy.outputDir.empty()) {
@@ -532,7 +560,7 @@ void HandleWebMessage(const std::string& rawJson) {
             fs::create_directories(fs::path(rdlp::Utf8ToWide(cfgCopy.outputDir)), ec);
         }
 
-        auto args = rdlp::ToolManager::BuildYtDlpArgs(cfgCopy, urls, toolsCopy.ffmpegPath, true, !queueFolder.empty() || !section.empty());
+        auto args = rdlp::ToolManager::BuildYtDlpArgs(cfgCopy, urls, toolsCopy.ffmpegPath, true, !queueFolder.empty() || !section.empty(), toolsCopy.chromeImpersonation);
         if (!section.empty()) {
             auto at = args.end() - static_cast<std::ptrdiff_t>(urls.size());
             args.insert(at, {L"--yes-playlist", L"--match-filter",
@@ -823,6 +851,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 g_app->shuttingDown.store(true);
                 g_app->historyCancel.store(true);
                 g_app->updateCancel.store(true);
+                g_app->toolUpdateCancel.store(true);
+                if (g_app->toolUpdateWorker.joinable()) g_app->toolUpdateWorker.join();
                 if (g_app->historyWorker.joinable()) g_app->historyWorker.join();
                 if (g_app->updateWorker.joinable()) g_app->updateWorker.join();
                 g_app->channelCancel.store(true);

@@ -1192,3 +1192,80 @@ input, code, pre, .console-body, .preview-line, .dest-path-box {
 }
 .library-table th { position: sticky; top: 0; background: #202128; color: var(--gold-bright); }
 .library-table td:first-child { overflow-wrap: anywhere; min-width: 110px; }
+
+.platform-row, .platform-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.platform-row {
+  justify-content: space-between;
+  padding: 8px 0 12px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--gold-dim);
+}
+.platform-heading { font-weight: 700; letter-spacing: .3px; }
+.platform-mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  color: var(--gold-bright);
+  background: var(--gold-dim);
+  font-size: 20px;
+}
+.platform-tools {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--gold-dim);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel-alt);
+}
+.platform-tools p { margin: 4px 0 8px; }
+body[data-platform="tiktok"] {
+  --bg-obsidian: #0b0810;
+  --bg-panel: #15101d;
+  --bg-panel-alt: #21132d;
+  --bg-terminal: #0d0813;
+  --gold: #ae63ff;
+  --gold-bright: #d09bff;
+  --gold-dim: rgba(174, 99, 255, .32);
+  --gold-glow: rgba(174, 99, 255, .45);
+  --ruby: #ff345f;
+  --border-subtle: rgba(195, 145, 255, .16);
+}
+body[data-platform="tiktok"] .app-shell {
+  background: radial-gradient(ellipse at 12% 3%, rgba(142, 49, 255, .24), transparent 39%),
+    radial-gradient(ellipse at 92% 14%, rgba(255, 36, 88, .13), transparent 34%),
+    linear-gradient(150deg, #110b1b, #09070e 65%, #160b21);
+}
+body[data-platform="tiktok"] .royal-header {
+  background: linear-gradient(110deg, #241333, #100b17 65%, #2a101e);
+  border-bottom-color: #7435aa;
+}
+body[data-platform="tiktok"] .brand-name {
+  background: linear-gradient(90deg, #f1ddff, #bd79ff 55%, #ff4875);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+body[data-platform="tiktok"] .crest-wrap,
+body[data-platform="tiktok"] .btn-gold {
+  background: linear-gradient(135deg, #c285ff, #813de4 55%, #ef315d);
+}
+body[data-platform="tiktok"] .platform-mark {
+  color: #f2dcff;
+  background: linear-gradient(135deg, #6931a8, #c22b5c);
+  box-shadow: -2px 1px 0 #a26aff, 2px -1px 0 #ff416d;
+}
+body[data-platform="tiktok"] .royal-card,
+body[data-platform="tiktok"] .mode-card {
+  border-color: rgba(174, 99, 255, .22);
+}
+body[data-platform="tiktok"] .mode-card.active {
+  border-color: #b765ff;
+  box-shadow: 0 0 18px rgba(155, 63, 255, .19);
+}
+body[data-platform="tiktok"] .platform-tools {
+  background: linear-gradient(110deg, #251438, #1d101f);
+}
