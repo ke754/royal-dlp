@@ -393,7 +393,8 @@ bool ProcessRunner::RunQuickCapture(
     const std::wstring& exePath,
     const std::vector<std::wstring>& args,
     std::string& outStdout,
-    DWORD timeoutMs
+    DWORD timeoutMs,
+    const std::atomic<bool>* cancelled
 ) {
     outStdout.clear();
     if (!FileExistsW(exePath)) return false;
@@ -443,6 +444,7 @@ bool ProcessRunner::RunQuickCapture(
     const ULONGLONG deadline = GetTickCount64() + timeoutMs;
     bool timedOut = false;
     while (true) {
+        if (cancelled && cancelled->load()) { timedOut = true; break; }
         DWORD available = 0;
         if (PeekNamedPipe(readPipe, nullptr, 0, nullptr, &available, nullptr) && available) {
             char buf[4096];

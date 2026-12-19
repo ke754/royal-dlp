@@ -53,7 +53,8 @@ public:
         const std::wstring& exePath,
         const std::vector<std::wstring>& args,
         std::string& outStdout,
-        DWORD timeoutMs = 6000
+        DWORD timeoutMs = 6000,
+        const std::atomic<bool>* cancelled = nullptr
     );
 
     static std::string SanitizeUtf8(const std::string& input);

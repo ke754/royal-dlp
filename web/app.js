@@ -35,6 +35,10 @@
       custom_flags_label: "Custom CLI Flags",
       opt_no_playlist: "Single Item (--no-playlist)",
       playlist_note: "YouTube playlist pages are downloaded into a folder per playlist automatically.",
+      opt_channel: "Organize YouTube channels",
+      channel_note: "Channel links download video into separate folders for videos, shorts and playlists. Live and archived streams are skipped.",
+      channel_prepare: "Reading channel details…", channel_icon_failed: "Channel folder created without an icon.",
+      channel_failed: "Could not prepare the channel.",
       input_mode: "Download source", input_single: "Single link", input_queue: "Download list",
       queue_label: "Links, one per line", queue_note: "Each link gets its own folder. Downloads run in order.",
       queue_invalid: "Enter valid HTTP or HTTPS links, one per line.", queue_item: "Download",
@@ -124,6 +128,10 @@
       custom_flags_label: "أوامر إضافية (CLI Flags)",
       opt_no_playlist: "عنصر واحد فقط (--no-playlist)",
       playlist_note: "روابط صفحة قوائم YouTube تُحفظ تلقائياً في مجلد مستقل لكل قائمة.",
+      opt_channel: "تنظيم قنوات YouTube",
+      channel_note: "روابط القنوات تُنزّل الفيديو بجودة الفيديو المحددة، وتفصل الفيديوهات والشورتز والقوائم. يتم تخطي البث المباشر وتسجيلاته.",
+      channel_prepare: "جارٍ قراءة بيانات القناة…", channel_icon_failed: "تم إنشاء مجلد القناة دون أيقونة.",
+      channel_failed: "تعذر تجهيز القناة.",
       input_mode: "مصدر التنزيل", input_single: "رابط واحد", input_queue: "قائمة تنزيل",
       queue_label: "الروابط، رابط في كل سطر", queue_note: "لكل رابط مجلد مستقل. يبدأ التنزيل بالترتيب.",
       queue_invalid: "أدخل روابط HTTP أو HTTPS صالحة، رابطاً في كل سطر.", queue_item: "تنزيل",
@@ -204,7 +212,8 @@
       embedThumbnail: true,
       embedMetadata: false,
       queueMode: false,
-      queueText: ""
+      queueText: "",
+      organizeChannel: true
     },
     tools: {},
     cookies: {},
@@ -212,7 +221,8 @@
     phase: "idle",
     activeProgressLineEl: null,
     library: { scanId: null, items: [], session: null, hasProbe: false, scanning: false, error: false, limited: false },
-    queue: null
+    queue: null,
+    channel: null
   };
 
   const $ = (id) => document.getElementById(id);
@@ -438,6 +448,7 @@
     $("cookieBrowserSelect").value = state.config.cookieBrowser || "chrome";
     $("customFlagsInput").value = state.config.customFlags || "";
     $("chkNoPlaylist").checked = Boolean(state.config.noPlaylist);
+    $("chkOrganizeChannel").checked = Boolean(state.config.organizeChannel);
     $("chkWriteThumb").checked = Boolean(state.config.writeThumbnail);
     $("chkEmbedThumb").checked = Boolean(state.config.embedThumbnail);
     $("chkEmbedMeta").checked = Boolean(state.config.embedMetadata);
@@ -491,7 +502,92 @@
     $("queueStatus").hidden = false;
     $("queueStatus").textContent = t("queue_item") + " " + (queue.index + 1) + " / " + queue.items.length + " · " + item.folder;
     setProgressUI({ percent: 0, size: "--", speed: "--", eta: "--", phase: "initializing" });
-    postBridge({ type: "start_download", config: queue.config, url: item.url, queueFolder: item.folder });
+    launchDownload(item.url, queue.config, item.folder);
+  }
+
+  function isChannelLink(link) {
+    try {
+      const u = new URL(link);
+      if (!["https:", "http:"].includes(u.protocol) ||
+          !["youtube.com", "www.youtube.com", "m.youtube.com"].includes(u.hostname.toLowerCase()) || u.port) return false;
+      const parts = u.pathname.split("/").filter(Boolean);
+      const base = parts[0] && parts[0].startsWith("@") && parts[0].length > 1 ? 1 :
+        ["channel", "c", "user"].includes(parts[0]) && parts[1] ? 2 : 0;
+      return Boolean(base && (parts.length === base || (parts.length === base + 1 &&
+        ["videos", "shorts", "playlists", "streams", "featured"].includes(parts[base]))));
+    } catch (_) { return false; }
+  }
+
+  function launchDownload(url, config, queueFolder = "") {
+    if (config.organizeChannel && isChannelLink(url)) {
+      if (!state.tools.ytdlpFound) {
+        showToast(t("toast_missing_ytdlp"), "warn");
+        if (state.queue) handleFinished({ exitCode: 1, phase: "error" });
+        return;
+      }
+      state.channel = { config: Object.assign({}, config), queueFolder, preparing: true,
+        cancelled: false, index: 0, failures: 0, sections: ["videos", "shorts", "playlists"] };
+      setRunningState(true);
+      $("queueStatus").hidden = false;
+      $("queueStatus").textContent = t("channel_prepare");
+      postBridge({ type: "prepare_channel", config, url, queueFolder });
+    } else {
+      postBridge({ type: "start_download", config, url, queueFolder });
+    }
+  }
+
+  function startChannelSection() {
+    const channel = state.channel;
+    const section = channel.sections[channel.index];
+    $("queueStatus").hidden = false;
+    $("queueStatus").textContent = channel.name + " · " + (channel.index + 1) + " / 3";
+    setProgressUI({ percent: 0, size: "--", speed: "--", eta: "--", phase: "initializing" });
+    postBridge({ type: "start_download", config: channel.config, queueFolder: channel.queueFolder,
+      channelFolder: channel.folder, channelSection: section,
+      url: "https://www.youtube.com/channel/" + channel.id + "/" + section });
+  }
+
+  function handleFinished(msg) {
+    if (state.channel) {
+      const channel = state.channel;
+      if (msg.exitCode !== 0 && !msg.aborted) channel.failures++;
+      if (!msg.aborted && !channel.cancelled && channel.index + 1 < channel.sections.length) {
+        channel.index++;
+        startChannelSection();
+        return;
+      }
+      if (channel.cancelled) { msg.aborted = true; msg.phase = "aborted"; }
+      if (channel.failures && !msg.aborted) { msg.exitCode = 1; msg.phase = "error"; }
+      state.channel = null;
+    }
+    if (state.queue) {
+      const queue = state.queue;
+      if (msg.exitCode !== 0 && !msg.aborted) queue.failures++;
+      if (!msg.aborted && queue.index + 1 < queue.items.length) {
+        queue.index++;
+        startQueueItem();
+        return;
+      }
+      $("queueStatus").textContent = t(msg.aborted ? "queue_stopped" : "queue_finished") +
+        " · " + t("queue_failed") + ": " + queue.failures;
+      state.queue = null;
+      if (queue.failures && !msg.aborted) { msg.exitCode = 1; msg.phase = "error"; }
+    }
+    setRunningState(false);
+    scanLibrary();
+    state.activeProgressLineEl = null;
+    updatePhaseUI(msg.phase || "completed");
+    if (msg.aborted) {
+      showToast(t("toast_aborted"), "warn");
+      appendConsoleLine("[royal] Process aborted by user.", "warn", false);
+    } else if (msg.exitCode === 0) {
+      setProgressUI({ percent: 100, size: $("statSize").textContent, speed: "--", eta: "00:00", phase: "completed" });
+      showToast(t("toast_done"), "success");
+      appendConsoleLine("[royal] Process completed cleanly (exit code 0).", "royal", false);
+    } else {
+      showToast(t("toast_error"), "error");
+      appendConsoleLine("[royal] Process exited with code " + msg.exitCode + ".", "error", false);
+    }
   }
 
   function formatBytes(bytes) {
@@ -673,6 +769,10 @@
       state.config.noPlaylist = e.target.checked;
       notifyConfigUpdate();
     });
+    $("chkOrganizeChannel").addEventListener("change", (e) => {
+      state.config.organizeChannel = e.target.checked;
+      notifyConfigUpdate();
+    });
     $("chkWriteThumb").addEventListener("change", (e) => {
       state.config.writeThumbnail = e.target.checked;
       notifyConfigUpdate();
@@ -728,14 +828,11 @@
         return;
       }
       setProgressUI({ percent: 0, size: "--", speed: "--", eta: "--", phase: "initializing" });
-      postBridge({
-        type: "start_download",
-        config: state.config,
-        url
-      });
+      launchDownload(url, state.config);
     });
 
     $("btnAbort").addEventListener("click", () => {
+      if (state.channel) state.channel.cancelled = true;
       postBridge({ type: "abort_download" });
     });
 
@@ -855,38 +952,27 @@
             setProgressUI(msg);
             break;
           }
+          case "channel_ready": {
+            if (!state.channel) break;
+            if (state.channel.cancelled) {
+              handleFinished({ aborted: true, exitCode: 1, phase: "aborted" });
+              break;
+            }
+            Object.assign(state.channel, { preparing: false, folder: msg.folder, name: msg.name, id: msg.id });
+            if (!msg.icon) showToast(t("channel_icon_failed"), "warn");
+            startChannelSection();
+            break;
+          }
+          case "channel_failed": {
+            if (!state.channel) break;
+            const aborted = Boolean(msg.aborted || state.channel.cancelled);
+            if (!aborted) showToast(t("channel_failed"), "error");
+            state.channel = null;
+            handleFinished({ aborted, exitCode: 1, phase: aborted ? "aborted" : "error" });
+            break;
+          }
           case "finished": {
-            if (state.queue) {
-              const queue = state.queue;
-              if (msg.exitCode !== 0 && !msg.aborted) queue.failures++;
-              if (!msg.aborted && queue.index + 1 < queue.items.length) {
-                queue.index++;
-                startQueueItem();
-                break;
-              }
-              $("queueStatus").textContent = t(msg.aborted ? "queue_stopped" : "queue_finished") +
-                " · " + t("queue_failed") + ": " + queue.failures;
-              state.queue = null;
-              if (queue.failures && !msg.aborted) {
-                msg.exitCode = 1;
-                msg.phase = "error";
-              }
-            }
-            setRunningState(false);
-            scanLibrary();
-            state.activeProgressLineEl = null;
-            updatePhaseUI(msg.phase || "completed");
-            if (msg.aborted) {
-              showToast(t("toast_aborted"), "warn");
-              appendConsoleLine("[royal] Process aborted by user.", "warn", false);
-            } else if (msg.exitCode === 0) {
-              setProgressUI({ percent: 100, size: $("statSize").textContent, speed: "--", eta: "00:00", phase: "completed" });
-              showToast(t("toast_done"), "success");
-              appendConsoleLine("[royal] Process completed cleanly (exit code 0).", "royal", false);
-            } else {
-              showToast(t("toast_error"), "error");
-              appendConsoleLine(`[royal] Process exited with code ${msg.exitCode}.`, "error", false);
-            }
+            handleFinished(msg);
             break;
           }
           case "toast": {

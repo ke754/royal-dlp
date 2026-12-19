@@ -1,5 +1,11 @@
 # Royal dlp — Royal Edition (C++20 & WebView2)
 
+## YouTube channel folders
+
+Enable **Organize YouTube channels** to download channel links as video. The selected destination receives a folder named after the channel, with separate folders for long videos, Shorts, and playlists. Each playlist is organized within the playlists folder. The channel avatar is converted to a Windows folder icon when available.
+
+Live, upcoming, and archived livestreams are skipped. Turn off channel organization to use the normal download settings for channel links. Individual video and playlist links retain their existing behavior.
+
 Native Windows desktop wrapper for `yt-dlp` and `FFmpeg`, combining a fast C++20 Win32 backend with a Royal Obsidian HTML5/CSS3/JS WebView2 interface.
 
 ## Download lists

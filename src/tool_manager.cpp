@@ -65,7 +65,8 @@ nlohmann::json AppConfig::ToJson() const {
         {"embedThumbnail", embedThumbnail},
         {"embedMetadata", embedMetadata},
         {"queueMode", queueMode},
-        {"queueText", queueText}
+        {"queueText", queueText},
+        {"organizeChannel", organizeChannel}
     };
 }
 
@@ -94,6 +95,7 @@ AppConfig AppConfig::FromJson(const nlohmann::json& j) {
     getStr("customFlags", c.customFlags);
     getStr("queueText", c.queueText);
     getBool("queueMode", c.queueMode);
+    getBool("organizeChannel", c.organizeChannel);
     getBool("noPlaylist", c.noPlaylist);
     getBool("writeThumbnail", c.writeThumbnail);
     getBool("embedThumbnail", c.embedThumbnail);

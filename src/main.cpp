@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "process_runner.hpp"
+#include "channel_organizer.hpp"
 #include "media_library.hpp"
 #include "third_party/json.hpp"
 #include "tool_manager.hpp"
@@ -54,6 +55,9 @@ struct AppState {
     rdlp::WebViewHost webview;
     rdlp::ProcessRunner runner;
     std::unique_ptr<rdlp::MediaLibrary> library;
+    std::thread channelWorker;
+    std::atomic<bool> channelPreparing{false};
+    std::atomic<bool> channelCancel{false};
 
     std::mutex mu;
     rdlp::AppConfig config;
@@ -64,6 +68,14 @@ struct AppState {
 };
 
 AppState* g_app = nullptr;
+
+bool SafeQueueFolder(const std::string& value) {
+    return !value.empty() && value.size() <= 100 &&
+        std::all_of(value.begin(), value.end(), [](unsigned char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '_';
+        });
+}
 
 void PostToWebUi(const json& payload) {
     if (!g_app || !g_app->hwnd || g_app->shuttingDown.load()) return;
@@ -312,6 +324,41 @@ void HandleWebMessage(const std::string& rawJson) {
         PostToWebUi(reply);
     } else if (type == "scan_library") {
         RequestLibraryScan();
+    } else if (type == "prepare_channel") {
+        if (g_app->runner.IsRunning() || g_app->channelPreparing.load()) return;
+        if (g_app->channelWorker.joinable()) g_app->channelWorker.join();
+        auto cfg = rdlp::AppConfig::FromJson(msg.value("config", json::object()));
+        auto url = msg.value("url", std::string{});
+        auto queueFolder = msg.value("queueFolder", std::string{});
+        std::string ytdlp;
+        {
+            std::lock_guard<std::mutex> lock(g_app->mu);
+            ytdlp = g_app->tools.ytdlpPath;
+        }
+        if (!queueFolder.empty()) {
+            if (!SafeQueueFolder(queueFolder)) {
+                PostToWebUi(json{{"type", "channel_failed"}, {"aborted", false}});
+                return;
+            }
+            cfg.outputDir = rdlp::WideToUtf8((fs::path(rdlp::Utf8ToWide(cfg.outputDir)) /
+                rdlp::Utf8ToWide(queueFolder)).wstring());
+        }
+        g_app->channelCancel.store(false);
+        g_app->channelPreparing.store(true);
+        g_app->channelWorker = std::thread([cfg, url, ytdlp]() {
+            try {
+                auto result = rdlp::PrepareChannel(url, cfg.outputDir, cfg, ytdlp, g_app->channelCancel);
+                result["type"] = "channel_ready";
+                g_app->channelPreparing.store(false);
+                PostToWebUi(result);
+            } catch (const std::exception& e) {
+                g_app->channelPreparing.store(false);
+                PostToWebUi(json{{"type", "channel_failed"}, {"aborted", g_app->channelCancel.load()}, {"detail", e.what()}});
+            } catch (...) {
+                g_app->channelPreparing.store(false);
+                PostToWebUi(json{{"type", "channel_failed"}, {"aborted", g_app->channelCancel.load()}});
+            }
+        });
     } else if (type == "start_download") {
         if (g_app->runner.IsRunning()) {
             PostToWebUi(json{{"type", "toast"}, {"level", "warn"}, {"key", "already_running"}});
@@ -341,7 +388,7 @@ void HandleWebMessage(const std::string& rawJson) {
         std::vector<std::string> urls = ParseUrls(rawUrl);
         const std::string queueFolder = msg.value("queueFolder", "");
         auto queueFailure = [&] {
-            if (!queueFolder.empty()) {
+            if (!queueFolder.empty() || msg.contains("channelSection")) {
                 PostToWebUi(json{{"type", "finished"}, {"exitCode", 1}, {"aborted", false}, {"phase", "error"}});
             }
         };
@@ -356,11 +403,7 @@ void HandleWebMessage(const std::string& rawJson) {
             return;
         }
         if (!queueFolder.empty()) {
-            const bool safe = queueFolder.size() <= 100 &&
-                std::all_of(queueFolder.begin(), queueFolder.end(), [](unsigned char c) {
-                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                        (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '_';
-                });
+            const bool safe = SafeQueueFolder(queueFolder);
             if (!safe || cfgCopy.outputDir.empty()) {
                 queueFailure();
                 return;
@@ -369,12 +412,33 @@ void HandleWebMessage(const std::string& rawJson) {
                 rdlp::Utf8ToWide(queueFolder)).wstring());
         }
 
+        const auto section = msg.value("channelSection", std::string{});
+        if (!section.empty()) {
+            auto sectionName = rdlp::ChannelSectionFolder(section);
+            auto name = rdlp::Utf8ToWide(msg.value("channelFolder", std::string{}));
+            fs::path component(name);
+            if (sectionName.empty() || name.empty() || component != component.filename() ||
+                name == L"." || name == L".." || cfgCopy.outputDir.empty()) {
+                PostToWebUi(json{{"type", "finished"}, {"exitCode", 1}, {"aborted", false}, {"phase", "error"}});
+                return;
+            }
+            cfgCopy.outputDir = rdlp::WideToUtf8((fs::path(rdlp::Utf8ToWide(cfgCopy.outputDir)) /
+                component / sectionName).wstring());
+            cfgCopy.noPlaylist = false;
+            cfgCopy.mode = "video_hd";
+        }
+
         if (!cfgCopy.outputDir.empty()) {
             std::error_code ec;
             fs::create_directories(fs::path(rdlp::Utf8ToWide(cfgCopy.outputDir)), ec);
         }
 
-        auto args = rdlp::ToolManager::BuildYtDlpArgs(cfgCopy, urls, toolsCopy.ffmpegPath, true, !queueFolder.empty());
+        auto args = rdlp::ToolManager::BuildYtDlpArgs(cfgCopy, urls, toolsCopy.ffmpegPath, true, !queueFolder.empty() || !section.empty());
+        if (!section.empty()) {
+            auto at = args.end() - static_cast<std::ptrdiff_t>(urls.size());
+            args.insert(at, {L"--yes-playlist", L"--match-filter",
+                L"!is_live & !was_live & live_status !=? 'is_upcoming' & live_status !=? 'post_live'"});
+        }
         std::wstring ytdlpW = rdlp::Utf8ToWide(toolsCopy.ytdlpPath);
         std::wstring workDirW = rdlp::Utf8ToWide(cfgCopy.outputDir);
         std::string cmdPreview = rdlp::ToolManager::BuildPreviewCommand(cfgCopy, rawUrl, toolsCopy);
@@ -453,6 +517,7 @@ void HandleWebMessage(const std::string& rawJson) {
             });
         }
     } else if (type == "abort_download") {
+        if (g_app->channelPreparing.load()) g_app->channelCancel.store(true);
         if (g_app->runner.IsRunning()) {
             PostToWebUi(json{
                 {"type", "console"},
@@ -649,6 +714,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_CLOSE: {
             if (g_app) {
                 g_app->shuttingDown.store(true);
+                g_app->channelCancel.store(true);
+                if (g_app->channelWorker.joinable()) g_app->channelWorker.join();
                 g_app->runner.Abort();
                 g_app->runner.Wait();
                 if (g_app->library) g_app->library->Stop();

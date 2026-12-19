@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_executable(royal-dlp WIN32
     src/main.cpp
+    src/channel_organizer.cpp
     src/media_library.cpp
     src/process_runner.cpp
     src/tool_manager.cpp
@@ -35,6 +36,8 @@ target_link_libraries(royal-dlp PRIVATE
     shlwapi
     gdi32
     user32
+    winhttp
+    gdiplus
 )
 
 if(MINGW)

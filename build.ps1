@@ -22,6 +22,7 @@ if ($LASTEXITCODE -ne 0) { throw "windres failed" }
 
 $CppFiles = @(
     "src\main.cpp",
+    "src\channel_organizer.cpp",
     "src\media_library.cpp",
     "src\process_runner.cpp",
     "src\tool_manager.cpp",
@@ -59,7 +60,7 @@ foreach ($Rel in $CppFiles) {
 Write-Host "[3/4] Linking Royal dlp executable..."
 $OutExe = Join-Path $BuildDir "royal-dlp.exe"
 & g++ -mwindows -static @Objects $ResFile `
-    -lole32 -loleaut32 -luuid -lcomdlg32 -lshell32 -ldwmapi -lshlwapi -lgdi32 -luser32 `
+    -lole32 -loleaut32 -luuid -lcomdlg32 -lshell32 -ldwmapi -lshlwapi -lgdi32 -luser32 -lwinhttp -lgdiplus `
     -o $OutExe
 if ($LASTEXITCODE -ne 0) { throw "Link failed" }
 
