@@ -208,6 +208,10 @@ try {
 
     Copy-Item -Force (Join-Path $sourceDir 'RoyalDlp.exe') (Join-Path $installDir 'royal-dlp.exe')
     Copy-Item -Force (Join-Path $sourceDir 'WebView2Loader.dll') (Join-Path $installDir 'WebView2Loader.dll')
+    foreach ($asset in @('RoyalDlp-Update.ps1', 'version.txt')) {
+        Copy-Item -Force (Join-Path $sourceDir $asset) (Join-Path $installDir $asset)
+    }
+    [IO.File]::WriteAllText((Join-Path $installDir 'royal-install.marker'), 'Royal dlp')
     foreach ($asset in @('index.html', 'styles.css', 'app.js', 'logo.png')) {
         Copy-Item -Force (Join-Path $sourceDir $asset) (Join-Path $webDir $asset)
     }

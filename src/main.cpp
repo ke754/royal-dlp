@@ -35,6 +35,7 @@
 
 #include "process_runner.hpp"
 #include "channel_organizer.hpp"
+#include "download_history.hpp"
 #include "media_library.hpp"
 #include "third_party/json.hpp"
 #include "tool_manager.hpp"
@@ -58,6 +59,10 @@ struct AppState {
     std::thread channelWorker;
     std::atomic<bool> channelPreparing{false};
     std::atomic<bool> channelCancel{false};
+    std::thread historyWorker, updateWorker;
+    std::atomic<bool> historyBusy{false}, historyCancel{false};
+    std::atomic<bool> updateBusy{false}, updateCancel{false};
+    std::string updatePackage, updateHash, updateVersion;
 
     std::mutex mu;
     rdlp::AppConfig config;
@@ -85,6 +90,86 @@ void PostToWebUi(const json& payload) {
             delete msg;
         }
     } catch (...) {}
+}
+
+void StartHistoryRefresh() {
+    if (!g_app || g_app->shuttingDown.load() || g_app->runner.IsRunning() ||
+        g_app->channelPreparing.load() || g_app->historyBusy.exchange(true)) return;
+    if (g_app->historyWorker.joinable()) g_app->historyWorker.join();
+    std::string exe;
+    { std::lock_guard<std::mutex> lock(g_app->mu); exe = g_app->tools.ytdlpPath; }
+    g_app->historyCancel.store(false);
+    g_app->historyWorker = std::thread([exe]() {
+        try {
+            rdlp::RefreshChannelCounts(rdlp::Utf8ToWide(exe), g_app->historyCancel, [] {
+                PostToWebUi(json{{"type", "history_data"}, {"data", rdlp::ReadDownloadHistory()}});
+            });
+        } catch (...) {}
+        g_app->historyBusy.store(false);
+    });
+}
+
+std::wstring PowerShellPath() {
+    wchar_t windows[MAX_PATH + 1]{};
+    if (!GetWindowsDirectoryW(windows, MAX_PATH)) return {};
+    return std::wstring(windows) + L"\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+}
+
+void StartUpdateCheck(bool manual) {
+    if (!g_app || g_app->shuttingDown.load() || g_app->updateBusy.exchange(true)) return;
+    auto dir = fs::path(rdlp::GetExeDirW());
+    if (!rdlp::FileExistsW((dir / L"royal-install.marker").wstring()) ||
+        !rdlp::FileExistsW((dir / L"RoyalDlp-Update.ps1").wstring())) {
+        g_app->updateBusy.store(false);
+        if (manual) PostToWebUi(json{{"type", "update_status"}, {"status", "unavailable"}});
+        return;
+    }
+    if (g_app->updateWorker.joinable()) g_app->updateWorker.join();
+    g_app->updateCancel.store(false);
+    g_app->updateWorker = std::thread([dir, manual]() {
+        try {
+            std::string output;
+            std::vector<std::wstring> args = {
+                L"-NoLogo", L"-NoProfile", L"-NonInteractive", L"-ExecutionPolicy", L"Bypass",
+                L"-File", (dir / L"RoyalDlp-Update.ps1").wstring(), L"-Check"
+            };
+            if (manual) args.push_back(L"-Retry");
+            if (rdlp::ProcessRunner::RunQuickCapture(PowerShellPath(), args, output, 240000, &g_app->updateCancel)) {
+                auto result = json::parse(output);
+                auto status = result.value("status", std::string{});
+                if (status == "ready") {
+                    std::lock_guard<std::mutex> lock(g_app->mu);
+                    g_app->updatePackage = result.value("package", std::string{});
+                    g_app->updateHash = result.value("hash", std::string{});
+                    g_app->updateVersion = result.value("version", std::string{});
+                    PostToWebUi(json{{"type", "update_ready"}, {"version", g_app->updateVersion}});
+                } else if (manual) PostToWebUi(json{{"type", "update_status"}, {"status", status}});
+            } else if (manual && !g_app->updateCancel.load()) {
+                PostToWebUi(json{{"type", "update_status"}, {"status", "error"}});
+            }
+        } catch (...) { if (manual) PostToWebUi(json{{"type", "update_status"}, {"status", "error"}}); }
+        g_app->updateBusy.store(false);
+    });
+}
+
+void ApplyReadyUpdate() {
+    if (g_app->runner.IsRunning() || g_app->channelPreparing.load()) return;
+    std::string package, hash;
+    { std::lock_guard<std::mutex> lock(g_app->mu); package = g_app->updatePackage; hash = g_app->updateHash; }
+    if (package.empty() || hash.size() != 64) return;
+    auto dir = fs::path(rdlp::GetExeDirW());
+    auto exe = PowerShellPath();
+    auto cmd = rdlp::BuildCommandLineW(exe, {L"-NoLogo", L"-NoProfile", L"-NonInteractive",
+        L"-ExecutionPolicy", L"Bypass", L"-File", (dir / L"RoyalDlp-Update.ps1").wstring(),
+        L"-Apply", L"-Package", rdlp::Utf8ToWide(package), L"-ExpectedHash", rdlp::Utf8ToWide(hash),
+        L"-InstallDir", dir.wstring(), L"-WaitPid", std::to_wstring(GetCurrentProcessId()), L"-Restart"});
+    STARTUPINFOW si{}; si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                       dir.c_str(), &si, &pi)) {
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        PostMessageW(g_app->hwnd, WM_CLOSE, 0, 0);
+    } else PostToWebUi(json{{"type", "update_status"}, {"status", "error"}});
 }
 
 void RequestLibraryScan() {
@@ -302,6 +387,18 @@ void HandleWebMessage(const std::string& rawJson) {
         }
         PostToWebUi(initPayload);
         ProbeToolsAsync();
+        if (g_app->config.autoUpdate) StartUpdateCheck(false);
+    } else if (type == "load_history") {
+        PostToWebUi(json{{"type", "history_data"}, {"data", rdlp::ReadDownloadHistory()}});
+        StartHistoryRefresh();
+    } else if (type == "check_updates") {
+        StartUpdateCheck(true);
+    } else if (type == "apply_update") {
+        ApplyReadyUpdate();
+    } else if (type == "open_history_url") {
+        auto url = msg.value("url", std::string{});
+        if (url.size() < 4096 && (url.rfind("https://", 0) == 0 || url.rfind("http://", 0) == 0))
+            ShellExecuteW(g_app->hwnd, L"open", rdlp::Utf8ToWide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     } else if (type == "update_config") {
         json reply;
         {
@@ -326,6 +423,7 @@ void HandleWebMessage(const std::string& rawJson) {
         RequestLibraryScan();
     } else if (type == "prepare_channel") {
         if (g_app->runner.IsRunning() || g_app->channelPreparing.load()) return;
+        g_app->historyCancel.store(true);
         if (g_app->channelWorker.joinable()) g_app->channelWorker.join();
         auto cfg = rdlp::AppConfig::FromJson(msg.value("config", json::object()));
         auto url = msg.value("url", std::string{});
@@ -360,6 +458,7 @@ void HandleWebMessage(const std::string& rawJson) {
             }
         });
     } else if (type == "start_download") {
+        g_app->historyCancel.store(true);
         if (g_app->runner.IsRunning()) {
             PostToWebUi(json{{"type", "toast"}, {"level", "warn"}, {"key", "already_running"}});
             return;
@@ -711,9 +810,21 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         }
+        case WM_TIMER: {
+            if (wParam == 901 && g_app && !g_app->runner.IsRunning() && !g_app->channelPreparing.load()) {
+                bool enabled;
+                { std::lock_guard<std::mutex> lock(g_app->mu); enabled = g_app->config.autoUpdate; }
+                if (enabled) StartUpdateCheck(false);
+            }
+            return 0;
+        }
         case WM_CLOSE: {
             if (g_app) {
                 g_app->shuttingDown.store(true);
+                g_app->historyCancel.store(true);
+                g_app->updateCancel.store(true);
+                if (g_app->historyWorker.joinable()) g_app->historyWorker.join();
+                if (g_app->updateWorker.joinable()) g_app->updateWorker.join();
                 g_app->channelCancel.store(true);
                 if (g_app->channelWorker.joinable()) g_app->channelWorker.join();
                 g_app->runner.Abort();
@@ -806,6 +917,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int nCmdShow) {
         return 1;
     }
     app.hwnd = hwnd;
+    SetTimer(hwnd, 901, 6 * 60 * 60 * 1000, nullptr);
     app.library = std::make_unique<rdlp::MediaLibrary>([](const json& message) { PostToWebUi(message); });
     ApplyWindows11RoyalChrome(hwnd);
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);

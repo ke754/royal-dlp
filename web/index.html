@@ -64,6 +64,20 @@
 
     <!-- MAIN DASHBOARD -->
     <main class="dashboard">
+      <section class="royal-card update-panel">
+        <div class="library-heading">
+          <label class="toggle-chip">
+            <input id="chkAutoUpdate" type="checkbox" checked />
+            <span data-i18n="auto_update">Automatic updates</span>
+          </label>
+          <button id="btnCheckUpdates" class="btn-subtle-gold" type="button" data-i18n="check_updates">Check for updates</button>
+        </div>
+        <div id="updateReady" class="library-session" hidden>
+          <p id="updateReadyText" role="status"></p>
+          <button id="btnApplyUpdate" class="btn-subtle-gold" type="button" data-i18n="apply_update">Restart and update</button>
+          <button id="btnDeferUpdate" class="btn-subtle" type="button" data-i18n="defer_update">Later</button>
+        </div>
+      </section>
       <!-- 1. URL INPUT & COOKIES PANEL -->
       <section class="royal-card input-section">
         <div class="queue-mode-row">
@@ -308,6 +322,25 @@
               <th data-i18n="lib_state">Status</th>
             </tr></thead>
             <tbody id="libraryRows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="royal-card library-panel">
+        <div class="library-heading">
+          <div>
+            <h2 data-i18n="history_title">Download history</h2>
+            <p data-i18n="history_desc">Completed downloads and their source channels.</p>
+          </div>
+          <button id="btnRefreshHistory" class="btn-subtle-gold" type="button" data-i18n="history_refresh">Refresh</button>
+        </div>
+        <input id="historySearch" class="royal-input-sm" type="search" data-i18n-placeholder="history_search" placeholder="Search history" />
+        <div id="historyChannels" class="history-channels"></div>
+        <div class="library-table-wrap">
+          <table class="library-table">
+            <thead><tr><th data-i18n="lib_name">File</th><th data-i18n="history_channel">Channel</th>
+              <th data-i18n="history_date">Downloaded</th><th data-i18n="history_source">Source</th></tr></thead>
+            <tbody id="historyRows"></tbody>
           </table>
         </div>
       </section>

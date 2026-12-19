@@ -47,6 +47,7 @@ struct AppConfig {
     bool queueMode = false;
     std::string queueText;
     bool organizeChannel = true;
+    bool autoUpdate = true;
 
     nlohmann::json ToJson() const;
     static AppConfig FromJson(const nlohmann::json& j);

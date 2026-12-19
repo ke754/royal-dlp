@@ -6,6 +6,7 @@
 #endif
 #include "tool_manager.hpp"
 #include "process_runner.hpp"
+#include "download_history.hpp"
 #include "utf8_win.hpp"
 
 #include <knownfolders.h>
@@ -66,7 +67,8 @@ nlohmann::json AppConfig::ToJson() const {
         {"embedMetadata", embedMetadata},
         {"queueMode", queueMode},
         {"queueText", queueText},
-        {"organizeChannel", organizeChannel}
+        {"organizeChannel", organizeChannel},
+        {"autoUpdate", autoUpdate}
     };
 }
 
@@ -96,6 +98,7 @@ AppConfig AppConfig::FromJson(const nlohmann::json& j) {
     getStr("queueText", c.queueText);
     getBool("queueMode", c.queueMode);
     getBool("organizeChannel", c.organizeChannel);
+    getBool("autoUpdate", c.autoUpdate);
     getBool("noPlaylist", c.noPlaylist);
     getBool("writeThumbnail", c.writeThumbnail);
     getBool("embedThumbnail", c.embedThumbnail);
@@ -428,6 +431,14 @@ std::vector<std::wstring> ToolManager::BuildYtDlpArgs(
     if (!req.customFlags.empty()) {
         auto extra = SplitArgsW(Utf8ToWide(req.customFlags));
         for (auto& a : extra) args.push_back(std::move(a));
+    }
+
+    if (includeInternalFlags) {
+        args.push_back(L"--no-simulate");
+        args.push_back(L"--no-quiet");
+        args.push_back(L"--print-to-file");
+        args.push_back(LR"(after_move:{"id":%(id|null)j,"title":%(title|null)j,"channel":%(channel,uploader|null)j,"channel_id":%(channel_id|null)j,"url":%(webpage_url|null)j,"path":%(filepath|null)j,"extractor":%(extractor_key|null)j,"epoch":%(epoch|null)j})");
+        args.push_back(HistoryEventPath().wstring());
     }
 
     for (const auto& u : urlsUtf8) {

@@ -4,6 +4,14 @@
   const I18N = {
     en: {
       edition_badge: "ROYAL EDITION",
+      auto_update: "Automatic updates", check_updates: "Check for updates", apply_update: "Restart and update",
+      defer_update: "Later", update_ready: "Update ready", update_auto: "Restarts automatically when idle.",
+      update_current: "You have the latest version.", update_error: "Update check failed.",
+      update_unavailable: "Install Royal dlp using Setup to enable updates.",
+      history_title: "Download history", history_desc: "Completed downloads and their source channels.",
+      history_refresh: "Refresh", history_search: "Search history", history_channel: "Channel",
+      history_date: "Downloaded", history_source: "Source", history_unknown: "Unknown",
+      history_downloaded: "Downloaded from channel", history_listed: "Public videos and Shorts",
       brand_subtitle: "THE ULTIMATE MULTIMEDIA COMMANDER • C++20 & WEBVIEW2",
       refresh_tools_tip: "Re-scan yt-dlp & FFmpeg",
       lang_btn: "عربي",
@@ -97,6 +105,14 @@
     },
     ar: {
       edition_badge: "الإصدار الملكي",
+      auto_update: "التحديث التلقائي", check_updates: "فحص التحديثات", apply_update: "إعادة التشغيل والتحديث",
+      defer_update: "لاحقاً", update_ready: "التحديث جاهز", update_auto: "سيُعاد التشغيل تلقائياً عند خلو الأداة.",
+      update_current: "لديك أحدث إصدار.", update_error: "تعذر فحص التحديثات.",
+      update_unavailable: "ثبّت الأداة باستخدام المثبت لتفعيل التحديثات.",
+      history_title: "سجل التحميلات", history_desc: "التحميلات المكتملة والقنوات التي جاءت منها.",
+      history_refresh: "تحديث", history_search: "ابحث في السجل", history_channel: "القناة",
+      history_date: "تاريخ التحميل", history_source: "المصدر", history_unknown: "غير معروف",
+      history_downloaded: "تم تنزيله من القناة", history_listed: "الفيديوهات والشورتز العامة",
       brand_subtitle: "القائد الملكي للوسائط المتعددة • محرك C++20 و WebView2",
       refresh_tools_tip: "إعادة فحص yt-dlp و FFmpeg",
       lang_btn: "EN",
@@ -213,7 +229,8 @@
       embedMetadata: false,
       queueMode: false,
       queueText: "",
-      organizeChannel: true
+      organizeChannel: true,
+      autoUpdate: true
     },
     tools: {},
     cookies: {},
@@ -222,10 +239,14 @@
     activeProgressLineEl: null,
     library: { scanId: null, items: [], session: null, hasProbe: false, scanning: false, error: false, limited: false },
     queue: null,
-    channel: null
+    channel: null,
+    history: { items: [], channels: [] },
+    updateVersion: "",
+    updateDeferred: false
   };
 
   const $ = (id) => document.getElementById(id);
+  let updateTimer = null;
 
   function postBridge(payload) {
     if (window.chrome && window.chrome.webview) {
@@ -262,6 +283,8 @@
     updatePhaseUI(state.phase);
     renderToolsStatus();
     renderCookieStatus();
+    renderHistory();
+    scheduleUpdate();
   }
 
   function showToast(message, level = "info") {
@@ -356,6 +379,7 @@
     $("inputMode").disabled = running;
     $("queueInput").disabled = running;
     $("btnPasteQueue").disabled = running;
+    scheduleUpdate();
   }
 
   function renderToolsStatus() {
@@ -438,6 +462,7 @@
   }
 
   function syncFormFromConfig() {
+    $("chkAutoUpdate").checked = Boolean(state.config.autoUpdate);
     $("inputMode").value = state.config.queueMode ? "queue" : "single";
     $("queueInput").value = state.config.queueText || "";
     renderInputMode();
@@ -575,6 +600,7 @@
     }
     setRunningState(false);
     scanLibrary();
+    postBridge({ type: "load_history" });
     state.activeProgressLineEl = null;
     updatePhaseUI(msg.phase || "completed");
     if (msg.aborted) {
@@ -588,6 +614,49 @@
       showToast(t("toast_error"), "error");
       appendConsoleLine("[royal] Process exited with code " + msg.exitCode + ".", "error", false);
     }
+  }
+
+  function scheduleUpdate() {
+    if (updateTimer !== null) { clearTimeout(updateTimer); updateTimer = null; }
+    $("btnApplyUpdate").disabled = state.running;
+    if (state.updateVersion && state.config.autoUpdate && !state.running && !state.updateDeferred) {
+      updateTimer = setTimeout(() => {
+        updateTimer = null;
+        if (!state.running && !state.updateDeferred) postBridge({ type: "apply_update" });
+      }, 15000);
+    }
+  }
+
+  function renderHistory() {
+    const query = $("historySearch").value.trim().toLocaleLowerCase();
+    const rows = document.createDocumentFragment();
+    const channels = document.createDocumentFragment();
+    for (const channel of state.history.channels.filter(x => (x.name || "").toLocaleLowerCase().includes(query)).slice(0, 200)) {
+      const line = document.createElement("p");
+      const total = channel.videos >= 0 && channel.shorts >= 0 ? channel.videos + channel.shorts : t("history_unknown");
+      line.textContent = (channel.name || channel.id) + " · " + t("history_downloaded") + " " + channel.downloaded +
+        " · " + t("history_listed") + " " + total;
+      channels.appendChild(line);
+    }
+    for (const item of state.history.items.slice().reverse().filter(x =>
+      ((x.title || "") + " " + (x.channel || "") + " " + (x.url || "")).toLocaleLowerCase().includes(query)).slice(0, 500)) {
+      const row = document.createElement("tr");
+      const date = typeof item.epoch === "number" ? new Date(item.epoch * 1000).toLocaleString(state.lang) : t("history_unknown");
+      for (const value of [item.title || item.id, item.channel || t("history_unknown"), date]) {
+        const cell = document.createElement("td"); cell.textContent = value; row.appendChild(cell);
+      }
+      const source = document.createElement("td");
+      if (item.url && /^https?:\/\//i.test(item.url)) {
+        const button = document.createElement("button");
+        button.className = "btn-subtle compact";
+        button.textContent = t("history_source");
+        button.addEventListener("click", () => postBridge({ type: "open_history_url", url: item.url }));
+        source.appendChild(button);
+      }
+      row.appendChild(source); rows.appendChild(row);
+    }
+    $("historyRows").replaceChildren(rows);
+    $("historyChannels").replaceChildren(channels);
   }
 
   function formatBytes(bytes) {
@@ -669,6 +738,27 @@
 
   // Event Bindings
   function bindEvents() {
+    $("chkAutoUpdate").addEventListener("change", (e) => {
+      state.config.autoUpdate = e.target.checked;
+      state.updateDeferred = false;
+      notifyConfigUpdate();
+      scheduleUpdate();
+      if (state.config.autoUpdate) postBridge({ type: "check_updates" });
+    });
+    $("btnCheckUpdates").addEventListener("click", () => {
+      state.updateDeferred = false;
+      postBridge({ type: "check_updates" });
+    });
+    $("btnApplyUpdate").addEventListener("click", () => {
+      if (!state.running && state.updateVersion) postBridge({ type: "apply_update" });
+    });
+    $("btnDeferUpdate").addEventListener("click", () => {
+      state.updateDeferred = true;
+      scheduleUpdate();
+      $("updateReady").hidden = true;
+    });
+    $("btnRefreshHistory").addEventListener("click", () => postBridge({ type: "load_history" }));
+    $("historySearch").addEventListener("input", renderHistory);
     // Custom Window Drag & Controls
     const titleBar = $("titleBar");
     titleBar.addEventListener("mousedown", (e) => {
@@ -858,6 +948,26 @@
             setRunningState(Boolean(msg.running));
             updateMaxIcon(Boolean(msg.maximized));
             scanLibrary();
+            postBridge({ type: "load_history" });
+            break;
+          }
+          case "history_data": {
+            state.history = msg.data || { items: [], channels: [] };
+            renderHistory();
+            break;
+          }
+          case "update_ready": {
+            state.updateVersion = msg.version || "";
+            state.updateDeferred = false;
+            $("updateReady").hidden = false;
+            $("updateReadyText").textContent = t("update_ready") + " · " + state.updateVersion +
+              (state.config.autoUpdate ? " · " + t("update_auto") : "");
+            scheduleUpdate();
+            break;
+          }
+          case "update_status": {
+            const keys = { current: "update_current", error: "update_error", unavailable: "update_unavailable" };
+            showToast(t(keys[msg.status] || "update_error"), msg.status === "current" ? "success" : "warn");
             break;
           }
           case "window_state": {

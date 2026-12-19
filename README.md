@@ -1,5 +1,13 @@
 # Royal dlp — Royal Edition (C++20 & WebView2)
 
+## Updates and download history
+
+The installed app checks the latest GitHub release on startup and every six hours when automatic updates are enabled. It verifies the update package against the SHA-256 digest published by GitHub and the files against the package manifest. When idle, the app offers a short countdown before restarting to apply the update. The countdown can be postponed. Use Settings to check manually or disable automatic updates. Updates back up managed files and attempt rollback if installation fails. The first upgrade from versions without the updater requires the new setup installer.
+
+Completed downloads are recorded in `%LOCALAPPDATA%\RoyalDlp\download-history.jsonl`, including the video, source channel and saved path when available. The history shows unique downloaded videos per channel and can retrieve public video and Shorts counts from YouTube. Counts are cached for 24 hours and may be unavailable if a channel is private or a request fails. Old entries can be recovered from the existing download archive when metadata is accessible. Downloads absent from that archive cannot be reconstructed automatically.
+
+Release builds include `RoyalDlp-Update.zip` alongside the installer. The release workflow creates the package with `updater/Build-UpdatePackage.py`. When adding application files, update the package builder and the updater's managed-file list together. Run `tests/Test-Update.ps1` and `installer/Verify-Setup.ps1` to check the update and installer payloads.
+
 ## YouTube channel folders
 
 Enable **Organize YouTube channels** to download channel links as video. The selected destination receives a folder named after the channel, with separate folders for long videos, Shorts, and playlists. Each playlist is organized within the playlists folder. The channel avatar is converted to a Windows folder icon when available.

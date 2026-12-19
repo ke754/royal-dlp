@@ -21,12 +21,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: setup-v2.1.${{ github.run_number }}
+          TAG: setup-v2.2.${{ github.run_number }}
         run: |
+          python3 updater/Build-UpdatePackage.py "$TAG" "$RUNNER_TEMP/RoyalDlp-Update.zip"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" RoyalDlp-Setup.exe assets/royal-setup.png --clobber
+            gh release upload "$TAG" RoyalDlp-Setup.exe assets/royal-setup.png "$RUNNER_TEMP/RoyalDlp-Update.zip" --clobber
           else
-            gh release create "$TAG" RoyalDlp-Setup.exe assets/royal-setup.png \
-              --target "$GITHUB_SHA" --title "Royal dlp Setup $TAG" \
-              --notes "Windows installer with Royal dlp setup icon. Includes the original setup artwork."
+            gh release create "$TAG" RoyalDlp-Setup.exe assets/royal-setup.png "$RUNNER_TEMP/RoyalDlp-Update.zip" \
+              --target "$GITHUB_SHA" --title "Royal dlp $TAG" \
+              --notes "Windows installer and automatic update package."
           fi
