@@ -44,6 +44,10 @@ foreach ($Rel in $CppFiles) {
     if (Test-Path $Obj) {
         $ObjTime = (Get-Item $Obj).LastWriteTime
         $SrcTime = (Get-Item $Src).LastWriteTime
+        if ($Rel -eq 'src\main.cpp') {
+            $ScriptTime = (Get-Item (Join-Path $Root 'src\managed_ytdlp_script.inc')).LastWriteTime
+            if ($ScriptTime -gt $SrcTime) { $SrcTime = $ScriptTime }
+        }
         if ($ObjTime -gt $SrcTime -and $ObjTime -gt $LatestHeaderTime) {
             $NeedsRebuild = $false
         }

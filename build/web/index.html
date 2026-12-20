@@ -28,7 +28,7 @@
 
       <div class="header-right no-drag">
         <div class="status-pills">
-          <button id="pillYtdlp" class="status-pill status-pending" type="button" title="Click to locate yt-dlp.exe">
+          <button id="pillYtdlp" class="status-pill status-pending" type="button" title="Check managed yt-dlp updates">
             <span class="pulse-dot"></span>
             <span class="pill-label">yt-dlp:</span>
             <span id="ytdlpStatusText" class="pill-val">CHECKING...</span>
@@ -62,6 +62,17 @@
       </div>
     </header>
 
+    <nav class="workspace-nav" aria-label="Workspace">
+      <div class="workspace-label" data-i18n="workspace_label">Workspace</div>
+      <button class="drawer-trigger" id="openLibrary" type="button" aria-controls="libraryDrawer" aria-expanded="false">
+        <span data-i18n="lib_title">Folder library</span><span class="drawer-arrow" aria-hidden="true">›</span>
+      </button>
+      <button class="drawer-trigger" id="openHistory" type="button" aria-controls="historyDrawer" aria-expanded="false">
+        <span data-i18n="history_title">Download history</span><span class="drawer-arrow" aria-hidden="true">›</span>
+      </button>
+    </nav>
+    <div id="drawerScrim" class="drawer-scrim" hidden></div>
+
     <!-- MAIN DASHBOARD -->
     <main class="dashboard">
       <section class="royal-card update-panel">
@@ -94,7 +105,7 @@
         <div id="tiktokTools" class="platform-tools" hidden>
           <p id="tiktokStatus" role="status"></p>
           <button id="btnUpdateYtdlp" class="btn-subtle-gold" type="button" data-i18n="update_ytdlp">Update selected yt-dlp</button>
-          <p class="playlist-note" data-i18n="update_ytdlp_note">Updates the selected yt-dlp executable using its built-in updater.</p>
+          <p class="playlist-note" data-i18n="update_ytdlp_note">Royal dlp checks the official yt-dlp release automatically.</p>
         </div>
         <div class="queue-mode-row">
           <label for="inputMode" data-i18n="input_mode">Download source</label>
@@ -305,14 +316,16 @@
         </div>
       </section>
 
+      <aside id="libraryDrawer" class="workspace-drawer" role="dialog" aria-modal="true" aria-labelledby="libraryDrawerTitle" hidden>
       <section class="royal-card library-panel">
         <div class="library-heading">
           <div>
-            <h2 data-i18n="lib_title">Folder library</h2>
+            <h2 id="libraryDrawerTitle" data-i18n="lib_title">Folder library</h2>
             <p data-i18n="lib_desc">Inspect downloaded media and interrupted transfers in the selected folder.</p>
           </div>
-          <button id="btnScanLibrary" class="btn-subtle-gold" type="button" data-i18n="lib_scan">Scan folder</button>
+          <button class="drawer-close" type="button" data-close-drawer aria-label="Close" title="Close">×</button>
         </div>
+        <button id="btnScanLibrary" class="btn-subtle-gold drawer-action" type="button" data-i18n="lib_scan">Scan folder</button>
         <div id="librarySession" class="library-session" hidden>
           <div>
             <strong data-i18n="lib_session">Last download</strong>
@@ -341,15 +354,18 @@
           </table>
         </div>
       </section>
+      </aside>
 
+      <aside id="historyDrawer" class="workspace-drawer" role="dialog" aria-modal="true" aria-labelledby="historyDrawerTitle" hidden>
       <section class="royal-card library-panel">
         <div class="library-heading">
           <div>
-            <h2 data-i18n="history_title">Download history</h2>
+            <h2 id="historyDrawerTitle" data-i18n="history_title">Download history</h2>
             <p data-i18n="history_desc">Completed downloads and their source channels.</p>
           </div>
-          <button id="btnRefreshHistory" class="btn-subtle-gold" type="button" data-i18n="history_refresh">Refresh</button>
+          <button class="drawer-close" type="button" data-close-drawer aria-label="Close" title="Close">×</button>
         </div>
+        <button id="btnRefreshHistory" class="btn-subtle-gold drawer-action" type="button" data-i18n="history_refresh">Refresh</button>
         <input id="historySearch" class="royal-input-sm" type="search" data-i18n-placeholder="history_search" placeholder="Search history" />
         <div id="historyChannels" class="history-channels"></div>
         <div class="library-table-wrap">
@@ -360,8 +376,11 @@
           </table>
         </div>
       </section>
+      </aside>
 
       <!-- 4. LIVE COMMAND PREVIEW -->
+      <details class="advanced-disclosure">
+      <summary data-i18n="cmd_preview_title">Command preview</summary>
       <section class="command-preview-box">
         <div class="preview-header">
           <span class="preview-title" data-i18n="cmd_preview_title">LIVE ROYAL COMMAND PREVIEW</span>
@@ -375,9 +394,14 @@
           <code id="cmdPreviewText">yt-dlp.exe -f "ba" -x --audio-format mp3 --audio-quality 0 "URL"</code>
         </div>
       </section>
+      </details>
 
       <!-- 5. EXECUTION & LIVE PROGRESS -->
       <section class="royal-card execution-panel">
+        <div id="downloadIssue" class="download-issue" role="status" hidden>
+          <div><strong data-i18n="issue_title">Download needs attention</strong><p id="issueText"></p></div>
+          <button id="btnCopyIssue" class="btn-subtle-gold" type="button" data-i18n="issue_copy">Copy diagnostics</button>
+        </div>
         <div class="action-buttons">
           <button id="btnDownload" class="btn-royal-download" type="button">
             <span class="crown-icon">👑</span>
@@ -414,6 +438,8 @@
       </section>
 
       <!-- 6. INTEGRATED ROYAL CONSOLE LOG -->
+      <details class="advanced-disclosure">
+      <summary data-i18n="console_title">Console</summary>
       <section class="royal-card console-panel">
         <div class="console-header">
           <div class="console-title-wrap">
@@ -432,6 +458,7 @@
           <div class="log-line log-royal">[royal] Royal dlp C++20 Engine initialized. Ready for command.</div>
         </div>
       </section>
+      </details>
     </main>
 
     <div id="toastContainer" class="toast-container"></div>

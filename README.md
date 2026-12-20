@@ -1,5 +1,11 @@
 # Royal dlp — Royal Edition (C++20 & WebView2)
 
+## Managed yt-dlp and workspace panels
+
+Royal dlp checks the official yt-dlp stable release in the background at startup and periodically. Successful checks are cached for 24 hours. It verifies the GitHub asset SHA-256 digest before installing a versioned copy under `%LOCALAPPDATA%\RoyalDlp\tools\yt-dlp`. Existing external executables are left untouched and remain available as a fallback until the managed copy is ready. Network failures leave the current version in place. The yt-dlp status button can request a check manually.
+
+Folder library and Download history open in side panels from the workspace navigation. Their scans run on demand. Command preview and console output are available in collapsible sections. Failed downloads show a diagnostic summary with a copy button. Access restrictions and unavailable formats can still prevent downloads.
+
 ## TikTok and YouTube
 
 Select a platform above the link field, or leave detection on automatic. TikTok uses a purple, black and red theme. TikTok downloads prefer a combined audio/video format and can merge separate streams when FFmpeg is available. Without FFmpeg, video downloads require a combined format. MP3 conversion requires FFmpeg.

@@ -23,6 +23,20 @@ namespace rdlp {
 namespace fs = std::filesystem;
 
 namespace {
+std::wstring ManagedYtDlp() {
+    wchar_t local[32768]{};
+    auto n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768);
+    if (!n || n >= 32768) return {};
+    auto root = fs::path(local) / L"RoyalDlp" / L"tools" / L"yt-dlp";
+    std::ifstream pointer(root / L"current.txt", std::ios::binary);
+    std::string tag;
+    std::getline(pointer, tag);
+    if (tag.size() < 10 || tag.size() > 20 ||
+        !std::all_of(tag.begin(), tag.end(), [](unsigned char c) { return std::isdigit(c) || c == '.'; })) return {};
+    auto path = (root / Utf8ToWide(tag) / L"yt-dlp.exe").wstring();
+    return FileExistsW(path) ? path : L"";
+}
+
 bool IsTikTokUrl(const std::string& url) {
     auto scheme = url.find("://");
     if (scheme == std::string::npos) return false;
@@ -175,7 +189,8 @@ std::wstring ToolManager::FindBinary(const std::string& configuredUtf8, const st
 ToolStatus ToolManager::DetectTools(const AppConfig& cfg, bool probeVersions) {
     ToolStatus status;
 
-    std::wstring ytdlpW = FindBinary(cfg.ytdlpPath, {L"yt-dlp.exe"});
+    std::wstring ytdlpW = ManagedYtDlp();
+    if (ytdlpW.empty()) ytdlpW = FindBinary(cfg.ytdlpPath, {L"yt-dlp.exe"});
     if (!ytdlpW.empty()) {
         status.ytdlpFound = true;
         status.ytdlpPath = WideToUtf8(ytdlpW);
@@ -411,9 +426,12 @@ std::vector<std::wstring> ToolManager::BuildYtDlpArgs(
     } else if (req.mode == "video_hd") {
         args.push_back(L"-f");
         if (tiktok) {
-            auto q = req.videoQuality == "best" || req.videoQuality.empty() ? L"" : L"[height<=" + Utf8ToWide(req.videoQuality) + L"]";
+            auto q = req.videoQuality == "best" || req.videoQuality.empty() ? L"" : L"[height<=?" + Utf8ToWide(req.videoQuality) + L"]";
             // Prefer a combined stream. Separate streams require FFmpeg.
             args.push_back(L"b" + q + (hasFfmpeg ? L"/bv" + q + L"+ba" : L""));
+        } else if (!hasFfmpeg) {
+            args.push_back(req.videoQuality == "best" || req.videoQuality.empty()
+                ? L"b" : L"b[height<=?" + Utf8ToWide(req.videoQuality) + L"]");
         } else if (req.videoQuality == "best" || req.videoQuality.empty()) {
             args.push_back(L"bv*+ba/b");
         } else {
@@ -434,10 +452,10 @@ std::vector<std::wstring> ToolManager::BuildYtDlpArgs(
     if (req.writeThumbnail) {
         args.push_back(L"--write-thumbnail");
     }
-    if (req.embedThumbnail && (!tiktok || hasFfmpeg)) {
+    if (req.embedThumbnail && hasFfmpeg) {
         args.push_back(L"--embed-thumbnail");
     }
-    if (req.embedMetadata && (!tiktok || hasFfmpeg)) {
+    if (req.embedMetadata && hasFfmpeg) {
         args.push_back(L"--embed-metadata");
     }
 

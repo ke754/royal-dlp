@@ -3,9 +3,17 @@
 
   const I18N = {
     en: {
+      workspace_label: "Workspace", close_drawer: "Close panel",
+      issue_title: "Download needs attention", issue_copy: "Copy diagnostics",
+      issue_403: "The site denied access. A yt-dlp update was requested in the background. Check the link and connection, then retry.",
+      issue_format: "The requested format was unavailable. Try another resolution and check FFmpeg.",
+      issue_ffmpeg: "FFmpeg could not complete processing. Check its location and available disk space.",
+      issue_network: "The connection failed. Check your network and retry.",
+      issue_extract: "Extraction failed. A yt-dlp update was requested in the background. Retry after it finishes.",
+      issue_unknown: "The download failed. Copy the diagnostics to see the reported error.",
       platform_label: "Platform", platform_auto: "Detect automatically",
-      update_ytdlp: "Update selected yt-dlp",
-      update_ytdlp_note: "Uses the selected executable's built-in updater. Standalone yt-dlp supports this command.",
+      update_ytdlp: "Check yt-dlp updates",
+      update_ytdlp_note: "Royal dlp checks the official yt-dlp release automatically.",
       tiktok_ready: "TikTok · Combined audio and video preferred",
       tiktok_no_ffmpeg: "FFmpeg not found. Video downloads require a combined audio/video format.",
       tiktok_no_impersonation: "Chrome impersonation is unavailable in this yt-dlp build.",
@@ -115,9 +123,17 @@
       lib_completed: "Completed", lib_progress: "Last stream progress", lib_showing: "Showing first"
     },
     ar: {
+      workspace_label: "مساحة العمل", close_drawer: "إغلاق اللوحة",
+      issue_title: "التحميل يحتاج مراجعة", issue_copy: "نسخ تفاصيل الخطأ",
+      issue_403: "الموقع رفض الوصول. طلبنا فحص تحديث yt-dlp في الخلفية. راجع الرابط والاتصال ثم أعد المحاولة.",
+      issue_format: "الصيغة المطلوبة غير متاحة. جرّب دقة أخرى وتحقق من FFmpeg.",
+      issue_ffmpeg: "تعذرت معالجة الملف بواسطة FFmpeg. راجع مساره والمساحة المتاحة.",
+      issue_network: "فشل الاتصال. راجع الشبكة ثم أعد المحاولة.",
+      issue_extract: "تعذر استخراج الفيديو. طلبنا فحص تحديث yt-dlp في الخلفية. أعد المحاولة بعد اكتماله.",
+      issue_unknown: "فشل التنزيل. انسخ تفاصيل الخطأ للاطلاع على الرسالة.",
       platform_label: "المنصة", platform_auto: "اكتشاف تلقائي",
-      update_ytdlp: "تحديث yt-dlp المحدد",
-      update_ytdlp_note: "يشغّل محدّث الملف المحدد. الأمر متاح عادةً لنسخة yt-dlp المستقلة.",
+      update_ytdlp: "فحص تحديثات yt-dlp",
+      update_ytdlp_note: "تفحص Royal dlp الإصدار الرسمي من yt-dlp تلقائيًا.",
       tiktok_ready: "تيك توك · تفضيل فيديو مدمج بالصوت",
       tiktok_no_ffmpeg: "FFmpeg غير موجود. يلزم توفر صيغة فيديو مدمجة بالصوت.",
       tiktok_no_impersonation: "نسخة yt-dlp الحالية لا توفر محاكاة Chrome.",
@@ -266,7 +282,7 @@
     history: { items: [], channels: [] },
     updateVersion: "",
     updateDeferred: false,
-    toolUpdating: false, tiktokHintShown: false
+    toolUpdating: false, tiktokHintShown: false, drawer: null, drawerTrigger: null, errors: []
   };
 
   const $ = (id) => document.getElementById(id);
@@ -394,9 +410,13 @@
 
   function setRunningState(running) {
     state.running = running;
-    if (running) state.tiktokHintShown = false;
+    if (running) {
+      state.tiktokHintShown = false;
+      state.errors = [];
+      $("downloadIssue").hidden = true;
+    }
     $("platformSelect").disabled = running;
-    $("btnUpdateYtdlp").disabled = running || state.toolUpdating || !state.tools.ytdlpFound;
+    $("btnUpdateYtdlp").disabled = state.toolUpdating;
     const btnDl = $("btnDownload");
     const btnAb = $("btnAbort");
     btnDl.disabled = running;
@@ -503,7 +523,7 @@
     if (!state.tools.chromeImpersonation && state.tools.ffmpegFound) status[1] = t("tiktok_no_impersonation");
     if (!state.tools.chromeImpersonation && !state.tools.ffmpegFound) status.push(t("tiktok_no_impersonation"));
     $("tiktokStatus").textContent = status.join(" · ");
-    $("btnUpdateYtdlp").disabled = state.running || state.toolUpdating || !state.tools.ytdlpFound;
+    $("btnUpdateYtdlp").disabled = state.toolUpdating;
   }
 
   function syncFormFromConfig() {
@@ -647,8 +667,8 @@
       if (queue.failures && !msg.aborted) { msg.exitCode = 1; msg.phase = "error"; }
     }
     setRunningState(false);
-    scanLibrary();
-    postBridge({ type: "load_history" });
+    if (state.drawer === "libraryDrawer") scanLibrary();
+    if (state.drawer === "historyDrawer") postBridge({ type: "load_history" });
     state.activeProgressLineEl = null;
     updatePhaseUI(msg.phase || "completed");
     if (msg.aborted) {
@@ -659,9 +679,50 @@
       showToast(t("toast_done"), "success");
       appendConsoleLine("[royal] Process completed cleanly (exit code 0).", "royal", false);
     } else {
-      showToast(t("toast_error"), "error");
+      const details = state.errors.join("\n");
+      const key = /403|forbidden/i.test(details) ? "issue_403"
+        : /requested format|no video formats|format is not available/i.test(details) ? "issue_format"
+        : /ffmpeg|ffprobe|postprocess|merg(e|ing)/i.test(details) ? "issue_ffmpeg"
+        : /timed out|connection|network|unable to download/i.test(details) ? "issue_network"
+        : /extract|unsupported url|signature|nsig/i.test(details) ? "issue_extract" : "issue_unknown";
+      $("issueText").textContent = t(key);
+      $("downloadIssue").hidden = false;
+      if (key === "issue_403" || key === "issue_extract") postBridge({ type: "recover_ytdlp" });
       appendConsoleLine("[royal] Process exited with code " + msg.exitCode + ".", "error", false);
     }
+  }
+
+  function closeDrawer() {
+    if (!state.drawer) return;
+    $(state.drawer).hidden = true;
+    $("drawerScrim").hidden = true;
+    if (state.drawerTrigger) {
+      state.drawerTrigger.setAttribute("aria-expanded", "false");
+      state.drawerTrigger.focus();
+    }
+    state.drawer = null;
+    state.drawerTrigger = null;
+  }
+
+  function openDrawer(id, trigger) {
+    if (state.drawer === id) { closeDrawer(); return; }
+    closeDrawer();
+    state.drawer = id;
+    state.drawerTrigger = trigger;
+    trigger.setAttribute("aria-expanded", "true");
+    $("drawerScrim").hidden = false;
+    $(id).hidden = false;
+    $(id).querySelector("[data-close-drawer]").focus();
+    if (id === "libraryDrawer") scanLibrary();
+    else postBridge({ type: "load_history" });
+  }
+
+  function checkYtdlp() {
+    if (state.toolUpdating) return;
+    state.toolUpdating = true;
+    renderPlatform();
+    scheduleUpdate();
+    postBridge({ type: "update_ytdlp" });
   }
 
   function scheduleUpdate() {
@@ -786,6 +847,24 @@
 
   // Event Bindings
   function bindEvents() {
+    document.querySelectorAll(".workspace-drawer").forEach(panel => document.querySelector(".app-shell").appendChild(panel));
+    $("openLibrary").addEventListener("click", (e) => openDrawer("libraryDrawer", e.currentTarget));
+    $("openHistory").addEventListener("click", (e) => openDrawer("historyDrawer", e.currentTarget));
+    $("drawerScrim").addEventListener("click", closeDrawer);
+    document.querySelectorAll("[data-close-drawer]").forEach(btn => btn.addEventListener("click", closeDrawer));
+    document.addEventListener("keydown", (e) => {
+      if (!state.drawer) return;
+      if (e.key === "Escape") { e.preventDefault(); closeDrawer(); return; }
+      if (e.key !== "Tab") return;
+      const focusable = Array.from($(state.drawer).querySelectorAll("button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href]"))
+        .filter(el => el.getClientRects().length);
+      if (!focusable.length) return;
+      if (e.shiftKey && document.activeElement === focusable[0]) { e.preventDefault(); focusable.at(-1).focus(); }
+      else if (!e.shiftKey && document.activeElement === focusable.at(-1)) { e.preventDefault(); focusable[0].focus(); }
+    });
+    $("btnCopyIssue").addEventListener("click", () => {
+      postBridge({ type: "copy_text", text: $("issueText").textContent + "\n" + state.errors.join("\n") });
+    });
     $("chkAutoUpdate").addEventListener("change", (e) => {
       state.config.autoUpdate = e.target.checked;
       state.updateDeferred = false;
@@ -830,20 +909,14 @@
       notifyConfigUpdate();
     });
 
-    $("pillYtdlp").addEventListener("click", () => postBridge({ type: "browse_tool", tool: "ytdlp" }));
+    $("pillYtdlp").addEventListener("click", checkYtdlp);
     $("pillFfmpeg").addEventListener("click", () => postBridge({ type: "browse_tool", tool: "ffmpeg" }));
     $("btnRefreshTools").addEventListener("click", () => postBridge({ type: "refresh_tools" }));
     $("platformSelect").addEventListener("change", (e) => {
       state.config.platform = e.target.value;
       notifyConfigUpdate();
     });
-    $("btnUpdateYtdlp").addEventListener("click", () => {
-      if (state.running || state.toolUpdating || !state.tools.ytdlpFound) return;
-      state.toolUpdating = true;
-      renderPlatform();
-      scheduleUpdate();
-      postBridge({ type: "update_ytdlp" });
-    });
+    $("btnUpdateYtdlp").addEventListener("click", checkYtdlp);
 
     $("inputMode").addEventListener("change", (e) => {
       state.config.queueMode = e.target.value === "queue";
@@ -1006,8 +1079,6 @@
             if (msg.preview) $("cmdPreviewText").textContent = msg.preview;
             setRunningState(Boolean(msg.running));
             updateMaxIcon(Boolean(msg.maximized));
-            scanLibrary();
-            postBridge({ type: "load_history" });
             break;
           }
           case "history_data": {
@@ -1041,7 +1112,7 @@
             renderPlatform();
             renderCookieStatus();
             if (msg.preview) $("cmdPreviewText").textContent = msg.preview;
-            if (previousFfmpeg !== state.tools.ffmpegPath) scanLibrary();
+            if (previousFfmpeg !== state.tools.ffmpegPath && state.drawer === "libraryDrawer") scanLibrary();
             break;
           }
           case "ytdlp_update_done": {
@@ -1125,15 +1196,10 @@
           }
           case "console": {
             appendConsoleLine(msg.line || "", msg.level || "info", Boolean(msg.replace));
-            if (!state.tiktokHintShown && document.body.dataset.platform === "tiktok") {
-              const line = msg.line || "";
-              if (/\b403\b|forbidden/i.test(line)) {
-                state.tiktokHintShown = true;
-                showToast(t("tiktok_403"), "warn");
-              } else if (/ERROR.*(?:extract|unsupported URL|TikTok)/i.test(line)) {
-                state.tiktokHintShown = true;
-                showToast(t("tiktok_extract"), "warn");
-              }
+            const line = msg.line || "";
+            if (state.running && /ERROR|403|forbidden|ffmpeg.*not found|requested format|timed out/i.test(line)) {
+              state.errors.push(line.slice(0, 1500));
+              if (state.errors.length > 12) state.errors.shift();
             }
             break;
           }

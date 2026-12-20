@@ -15,10 +15,10 @@ int main() {
     };
     auto args = ToolManager::BuildYtDlpArgs(cfg, {"https://vm.tiktok.com/example"}, "C:/ffmpeg/ffmpeg.exe", true, false, true);
     assert(has(args, L"--impersonate") && has(args, L"chrome"));
-    assert(has(args, L"b[height<=1080]/bv[height<=1080]+ba"));
+    assert(has(args, L"b[height<=?1080]/bv[height<=?1080]+ba"));
     args = ToolManager::BuildYtDlpArgs(cfg, {"https://www.tiktok.com/@user/video/123"}, "", true, false, false);
     assert(!has(args, L"--impersonate") && !has(args, L"--embed-thumbnail"));
-    assert(has(args, L"b[height<=1080]"));
+    assert(has(args, L"b[height<=?1080]"));
     args = ToolManager::BuildYtDlpArgs(cfg, {"https://tiktok.com.example/video"}, "", true, false, true);
     assert(!has(args, L"--impersonate"));
     args = ToolManager::BuildYtDlpArgs(cfg, {"https://youtube.com/watch?v=123"}, "C:/ffmpeg/ffmpeg.exe", true, false, true);

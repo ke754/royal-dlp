@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -117,6 +118,55 @@ std::wstring PowerShellPath() {
     return std::wstring(windows) + L"\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 }
 
+void ProbeToolsAsync();
+
+void StartManagedYtdlpUpdate(bool manual = false, bool force = false) {
+    if (!g_app || g_app->shuttingDown.load()) return;
+    if (g_app->toolUpdating.exchange(true)) {
+        if (manual) PostToWebUi(json{{"type", "ytdlp_update_done"}, {"ok", true}, {"output", "busy"}});
+        return;
+    }
+    if (g_app->toolUpdateWorker.joinable()) g_app->toolUpdateWorker.join();
+    g_app->toolUpdateCancel.store(false);
+    g_app->toolUpdateWorker = std::thread([manual, force]() {
+        std::string status = "error", detail;
+        fs::path script;
+        try {
+            wchar_t local[32768]{};
+            auto n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768);
+            if (!n || n >= 32768) throw std::runtime_error("Local application data unavailable");
+            auto dir = fs::path(local) / L"RoyalDlp" / L"tools" / L"yt-dlp";
+            fs::create_directories(dir);
+            script = dir / (L"update-" + std::to_wstring(GetCurrentProcessId()) + L".ps1");
+            const wchar_t* source =
+#include "managed_ytdlp_script.inc"
+            ;
+            {
+                std::ofstream out(script, std::ios::binary | std::ios::trunc);
+                auto bytes = rdlp::WideToUtf8(source);
+                out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+                if (!out) throw std::runtime_error("Cannot write updater");
+            }
+            std::vector<std::wstring> args = {L"-NoLogo", L"-NoProfile", L"-NonInteractive",
+                L"-ExecutionPolicy", L"Bypass", L"-File", script.wstring()};
+            if (manual || force) args.push_back(L"-Force");
+            std::string output;
+            if (rdlp::ProcessRunner::RunQuickCapture(PowerShellPath(), args, output, 300000, &g_app->toolUpdateCancel)) {
+                auto result = json::parse(output);
+                status = result.value("status", std::string("error"));
+                detail = result.value("message", std::string{});
+            }
+        } catch (const std::exception& e) { detail = e.what(); } catch (...) {}
+        std::error_code ec;
+        if (!script.empty()) fs::remove(script, ec);
+        g_app->toolUpdating.store(false);
+        if (g_app->shuttingDown.load()) return;
+        if (status == "updated") ProbeToolsAsync();
+        if (manual) PostToWebUi(json{{"type", "ytdlp_update_done"}, {"ok", status != "error"},
+            {"output", detail.empty() ? status : detail}});
+    });
+}
+
 void StartUpdateCheck(bool manual) {
     if (!g_app || g_app->shuttingDown.load() || g_app->updateBusy.exchange(true)) return;
     auto dir = fs::path(rdlp::GetExeDirW());
@@ -155,7 +205,7 @@ void StartUpdateCheck(bool manual) {
 }
 
 void ApplyReadyUpdate() {
-    if (g_app->runner.IsRunning() || g_app->channelPreparing.load() || g_app->toolUpdating.load()) return;
+    if (g_app->runner.IsRunning() || g_app->channelPreparing.load()) return;
     std::string package, hash;
     { std::lock_guard<std::mutex> lock(g_app->mu); package = g_app->updatePackage; hash = g_app->updateHash; }
     if (package.empty() || hash.size() != 64) return;
@@ -390,6 +440,7 @@ void HandleWebMessage(const std::string& rawJson) {
         }
         PostToWebUi(initPayload);
         ProbeToolsAsync();
+        StartManagedYtdlpUpdate();
         if (g_app->config.autoUpdate) StartUpdateCheck(false);
     } else if (type == "load_history") {
         PostToWebUi(json{{"type", "history_data"}, {"data", rdlp::ReadDownloadHistory()}});
@@ -461,27 +512,15 @@ void HandleWebMessage(const std::string& rawJson) {
             }
         });
     } else if (type == "update_ytdlp") {
-        if (g_app->runner.IsRunning() || g_app->channelPreparing.load() || g_app->toolUpdating.exchange(true)) return;
-        if (g_app->toolUpdateWorker.joinable()) g_app->toolUpdateWorker.join();
-        g_app->historyCancel.store(true);
-        g_app->toolUpdateCancel.store(false);
-        std::string path;
-        { std::lock_guard<std::mutex> lock(g_app->mu); path = g_app->tools.ytdlpPath; }
-        g_app->toolUpdateWorker = std::thread([path]() {
-            std::string output;
-            bool ok = !path.empty() && rdlp::ProcessRunner::RunQuickCapture(
-                rdlp::Utf8ToWide(path), {L"--ignore-config", L"-U"}, output, 180000, &g_app->toolUpdateCancel);
-            PostToWebUi(json{{"type", "ytdlp_update_done"}, {"ok", ok}, {"output", output}});
-            g_app->toolUpdating.store(false);
-        });
+        StartManagedYtdlpUpdate(true);
+    } else if (type == "recover_ytdlp") {
+        static bool checkedAfterFailure = false;
+        if (!checkedAfterFailure) {
+            checkedAfterFailure = true;
+            StartManagedYtdlpUpdate(false, true);
+        }
     } else if (type == "start_download") {
         g_app->historyCancel.store(true);
-        if (g_app->toolUpdating.load()) {
-            PostToWebUi(json{{"type", "toast"}, {"level", "warn"}, {"text", "yt-dlp update is running."}});
-            if (msg.contains("queueFolder") || msg.contains("channelSection"))
-                PostToWebUi(json{{"type", "finished"}, {"exitCode", 1}, {"aborted", false}, {"phase", "error"}});
-            return;
-        }
         if (g_app->runner.IsRunning()) {
             PostToWebUi(json{{"type", "toast"}, {"level", "warn"}, {"key", "already_running"}});
             return;
@@ -839,6 +878,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         case WM_TIMER: {
+            if (wParam == 901 && g_app) StartManagedYtdlpUpdate();
             if (wParam == 901 && g_app && !g_app->runner.IsRunning() && !g_app->channelPreparing.load()) {
                 bool enabled;
                 { std::lock_guard<std::mutex> lock(g_app->mu); enabled = g_app->config.autoUpdate; }
